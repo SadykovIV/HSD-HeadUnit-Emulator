@@ -141,4 +141,4 @@ python -m hu_lab.desktop --demo --smoke-test 8 --data-dir /tmp/carlife-smoke
 
 Ради совместимости настройки и сессии сохраняют прежнее имя папки: `~/Library/Application Support/CarLife HeadUnit/` на macOS и `%LOCALAPPDATA%\CarLife HeadUnit\` на Windows. Путь можно переопределить через `--data-dir`.
 
-Подробности управления, сборки и прежних аппаратных проверок — в [руководстве](docs/MAC_HEADUNIT_APP.md). Код проекта распространяется под [Apache-2.0](LICENSE); у зависимостей собственные лицензии. Официальная графика Baidu CarLife не входит в эту лицензию: см. [происхождение значка](hu_lab/assets/ICON_SOURCE.json), [NOTICE](NOTICE) и [сторонние компоненты](THIRD_PARTY_NOTICES.md).
+Подробности управления, сборки и прежних аппаратных проверок — в [руководстве](docs/MAC_HEADUNIT_APP.md). Код проекта распространяется под [Apache-2.0](LICENSE). Лицензии зависимостей и сведения об оформлении приведены в [NOTICE](NOTICE) и [перечне сторонних компонентов](THIRD_PARTY_NOTICES.md).

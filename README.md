@@ -141,4 +141,4 @@ The tests use local loopback sockets and mocked USB/Windows APIs; without Qt/PyA
 
 Settings and session data retain the earlier directory name for compatibility: `~/Library/Application Support/CarLife HeadUnit/` on macOS and `%LOCALAPPDATA%\CarLife HeadUnit\` on Windows. Override it with `--data-dir`.
 
-See the [detailed Russian guide](docs/MAC_HEADUNIT_APP.md) for controls, build checks and prior hardware evidence. Project code is [Apache-2.0](LICENSE); dependencies retain their own licenses. The official Baidu CarLife artwork is excluded from that license: see [icon provenance](hu_lab/assets/ICON_SOURCE.json), [NOTICE](NOTICE) and [third-party notices](THIRD_PARTY_NOTICES.md).
+See the [detailed Russian guide](docs/MAC_HEADUNIT_APP.md) for controls, build checks and prior hardware evidence. Project code uses the [Apache-2.0 license](LICENSE). Dependency licenses and artwork attribution are listed in [NOTICE](NOTICE) and [third-party notices](THIRD_PARTY_NOTICES.md).

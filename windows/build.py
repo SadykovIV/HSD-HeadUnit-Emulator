@@ -406,7 +406,7 @@ def main():
                         "--bundle-to", str(stage / "hu_lab/hicar"), "--licenses-to", str(licenses)], check=True)
         for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
             shutil.copy2(PROJECT / name, licenses / name)
-        shutil.copy2(PROJECT / "hu_lab" / "assets" / "ICON_SOURCE.json", licenses / "Baidu-CarLife-artwork.json")
+        shutil.copy2(PROJECT / "hu_lab" / "assets" / "ICON_SOURCE.json", licenses / "HSD-HeadUnit-artwork.json")
         shutil.copy2(PROJECT / "windows" / "README.ru.txt", stage / "README.ru.txt")
         (stage / "Verify.cmd").write_text('@echo off\r\n"%~dp0HSDHeadUnitEmulator.exe" --bundle-check --check-output "%TEMP%\\carlife-bundle-check.json"\r\nif errorlevel 1 exit /b 1\r\ntype "%TEMP%\\carlife-bundle-check.json"\r\n', encoding="ascii")
         (stage / "VerifyUsbRuntime.cmd").write_bytes(

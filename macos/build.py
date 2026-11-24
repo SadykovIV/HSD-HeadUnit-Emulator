@@ -20,7 +20,6 @@ VERSION = runpy.run_path(str(PROJECT / "hu_lab" / "__init__.py"))["__version__"]
 
 
 def make_icon(path: Path) -> None:
-    """Encode the official Baidu artwork; source provenance lives beside it."""
     from PIL import Image
 
     image = Image.open(PROJECT / "hu_lab" / "assets" / "carlife-icon.png").convert("RGBA")
@@ -32,7 +31,7 @@ def collect_licenses(destination: Path, library: Path) -> dict[str, str]:
     destination.mkdir(parents=True, exist_ok=True)
     for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(PROJECT / name, destination / name)
-    shutil.copy2(PROJECT / "hu_lab" / "assets" / "ICON_SOURCE.json", destination / "Baidu-CarLife-artwork.json")
+    shutil.copy2(PROJECT / "hu_lab" / "assets" / "ICON_SOURCE.json", destination / "HSD-HeadUnit-artwork.json")
     versions = {}
     for name in ("PyInstaller", "PySide6", "PySide6_Essentials", "PySide6_Addons", "shiboken6", "av",
                  "Pillow", "cryptography", "cffi", "pycparser"):

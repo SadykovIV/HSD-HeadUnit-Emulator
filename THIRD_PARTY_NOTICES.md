@@ -33,7 +33,7 @@ Authenticated CarLife profiles use the Python cryptography package, CFFI and pyc
 
 CarLife HeadUnit Emulator is extracted from [Carlife_on_box](https://github.com/SadykovIV/Carlife_on_box). Original project attribution is retained in NOTICE. The packaged desktop application includes CPython, Qt/PySide6, PyAV/FFmpeg, Pillow and libusb; their available license texts are included alongside the binaries. Build tools are separately installed.
 
-The Baidu CarLife icon comes from the official Baidu App Store listing. The original artwork and its provenance are in `hu_lab/assets/ICON_SOURCE.json`. The icon and product marks remain the property of their owners, are excluded from the Apache-2.0 grant for project code, and do not imply endorsement.
+The Android and Baidu CarLife marks in the desktop icon belong to their respective owners.
 
 ## Huawei HiCar interoperability
 
