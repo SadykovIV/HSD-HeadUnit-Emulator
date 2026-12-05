@@ -18,6 +18,7 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
+from hu_lab import i18n
 from hu_lab.desktop_demo import DemoPeer
 from hu_lab.desktop_session import DesktopConfig, create_client
 from hu_lab.protocol import fields
@@ -115,6 +116,9 @@ class NativeDemoRelay:
 
 class WirelessSessionIntegrationTests(unittest.TestCase):
     def setUp(self):
+        previous_lang = i18n.get_language_preference()
+        i18n.set_language("ru")
+        self.addCleanup(i18n.set_language, previous_lang)
         self.output = tempfile.TemporaryDirectory(prefix="carlife-native-wifi-")
         self.addCleanup(self.output.cleanup)
         self.clients = []

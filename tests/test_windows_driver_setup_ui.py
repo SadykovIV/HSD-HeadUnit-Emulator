@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from tests import dispose_qt_object
+from hu_lab import i18n
 from hu_lab.usb import USBIdentity
 from hu_lab.windows_driver_setup import SetupPlan
 
@@ -43,7 +44,9 @@ class WindowsDriverSetupWindowTests(unittest.TestCase):
         self.inspect=self.enter_patch(desktop,'inspect_setup')
         self.apply=self.enter_patch(desktop,'apply_setup')
         self.connect=self.enter_patch(desktop,'create_client',side_effect=AssertionError('Unexpected connect'))
-        self.window=desktop.HeadUnitWindow(Path(self.tmp.name))
+        previous_lang = i18n.get_language_preference()
+        self.addCleanup(i18n.set_language, previous_lang)
+        self.window=desktop.HeadUnitWindow(Path(self.tmp.name), language='ru')
         self.window.show()
         self.window.transport.setCurrentIndex(self.window.transport.findData('usb'))
         self.window.tabs.setCurrentIndex(next(i for i in range(self.window.tabs.count())

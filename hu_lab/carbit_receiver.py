@@ -9,6 +9,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.serialization import load_der_public_key
 
 from .accessory_records import BulkRecords
+from .i18n import t
 from .receiver import Listener, send
 from .receiver_discovery import Advertiser, CARBIT
 
@@ -37,21 +38,21 @@ async def wifi(client):
     try:
         advertiser = await Advertiser(CARBIT, own, client.config.prefix_length, listener.port).start()
     except OSError:
-        hint = "Укажите IP вручную в HSD"
+        hint = t("carbit.hint_manual_ip")
     else:
         client.resources.callback(advertiser.close)
-        hint = "В HSD выберите CarbitLink по Wi-Fi"
-    client.stage("WAIT_PHONE", f"{hint} · адрес ГУ {own}")
+        hint = t("carbit.hint_select_wifi")
+    client.stage("WAIT_PHONE", t("carbit.stage_wait_phone", hint=hint, own=own))
     reader, writer = await listener.arrival
     peer = writer.get_extra_info("peername")[0]
     client.peer = peer
     async with asyncio.timeout(8):
         code, _, flag, size, _, check, _, tail, _ = EC.unpack(await reader.readexactly(16))
         if (code, flag, tail) != (16, 0x70, 0x70) or size < 16 or check != (size ^ code):
-            raise ValueError("Некорректная идентификация CarbitLink")
+            raise ValueError(t("carbit.bad_id"))
         identity = json.loads(await reader.readexactly(size-16))
         if not isinstance(identity, dict) or identity.get("phoneType") != "Android":
-            raise ValueError("Требуется отправитель CarbitLink для Android")
+            raise ValueError(t("carbit.need_android"))
         channels = {}
         for port in (CONTROL, VIDEO, MEDIA):
             rx, tx = await asyncio.open_connection(peer, port, local_addr=(own, 0))
@@ -78,45 +79,45 @@ class AccessoryMux:
     async def next(self):
         cmd, remote, local, size, checksum, magic = ADB.unpack(await self.bulk.read(24))
         if size > self.size or magic != int.from_bytes(cmd, "little") ^ 0xffffffff:
-            raise ValueError("Неверный заголовок USB CarbitLink")
+            raise ValueError(t("carbit.bad_usb_header"))
         data = await self.bulk.read(size)
         if sum(data) != checksum:
-            raise ValueError("Неверная контрольная сумма USB CarbitLink")
+            raise ValueError(t("carbit.bad_usb_checksum"))
         if cmd == b"AUTH":
-            raise ValueError("Телефон требует авторизацию производителя CarbitLink")
+            raise ValueError(t("carbit.vendor_auth"))
         return cmd, remote, local, data
 
     async def open(self):
         await self.packet(b"CNXN", 0x01000000, self.size, b"host::\0")
         cmd, version, size, _ = await self.next()
         if cmd != b"CNXN" or version < 0x01000000 or not 24 <= size <= self.size:
-            raise ValueError("Телефон не подтвердил USB CarbitLink")
+            raise ValueError(t("carbit.usb_not_confirmed"))
         self.size = size
         for port in self.readers:
             await self.packet(b"OPEN", port, 0, f"tcp:{port}\0".encode())
             cmd, remote, local, _ = await self.next()
             if cmd != b"OKAY" or local != port or not remote or remote in self.ids.values():
-                raise ValueError(f"Телефон не открыл канал CarbitLink {port}")
+                raise ValueError(t("carbit.channel_open_failed", port=port))
             self.ids[port] = remote
 
     async def pump(self):
         while True:
             cmd, remote, local, data = await self.next()
             if self.ids.get(local) != remote:
-                raise ValueError("Неизвестный канал USB CarbitLink")
+                raise ValueError(t("carbit.unknown_usb_channel"))
             if cmd == b"WRTE":
                 reader = self.readers[local]
                 # Each video read is solicited; unsolicited data must stay bounded.
                 if len(reader._buffer) + len(data) > 8_500_000:
-                    raise ValueError("Переполнение канала CarbitLink")
+                    raise ValueError(t("carbit.channel_overflow"))
                 reader.feed_data(data)
                 await self.packet(b"OKAY", local, remote)
             elif cmd == b"OKAY" and local in self.acks and not self.acks[local].done():
                 self.acks[local].set_result(None)
             elif cmd == b"CLSE":
-                raise EOFError("Телефон закрыл канал CarbitLink")
+                raise EOFError(t("carbit.channel_closed"))
             else:
-                raise ValueError("Неожиданная команда USB CarbitLink")
+                raise ValueError(t("carbit.unexpected_usb_cmd"))
 
     async def write(self, port, data):
         for at in range(0, len(data), self.size):
@@ -129,14 +130,14 @@ class AccessoryMux:
 
 
 async def project(client, channels):
-    client.stage("WAIT_VERSION", "CarbitLink · согласование телефона и ГУ")
+    client.stage("WAIT_VERSION", t("carbit.stage_negotiating"))
     ctl, screen, video = (channels[port] for port in (CONTROL, MEDIA, VIDEO))
     async def pxc(code, data=b""):
         size = 16 + len(data)
         await ctl.write(PXC.pack(code, size, size ^ code, 0) + data)
         reply, length, check, _ = PXC.unpack(await ctl.read(16))
         if reply != code+1 or not 16 <= length <= 65536 or check != length ^ reply:
-            raise ValueError("Неверный ответ канала управления CarbitLink")
+            raise ValueError(t("carbit.bad_control_reply"))
         return await ctl.read(length-16)
 
     await pxc(0x10000)
@@ -145,20 +146,20 @@ async def project(client, channels):
     key = load_der_public_key(base64.b64decode(phone["pubkey"], validate=True))
     if not isinstance(key, rsa.RSAPublicKey) or key.recover_data_from_signature(
             base64.b64decode(phone["encryptedHUID"], validate=True), padding.PKCS1v15(), None) != huid.encode():
-        raise ValueError("Недействительная подпись идентификатора ГУ CarbitLink")
+        raise ValueError(t("carbit.bad_huid_sig"))
     await pxc(0x70000000)
     async def request(code, body=b""):
         await screen.write(media(code, body))
         reply, size, _ = REQUEST.unpack(await screen.read(8))
         if reply != code+1:
-            raise ValueError("Неожиданный ответ медиаканала CarbitLink")
+            raise ValueError(t("carbit.bad_media_reply"))
         return await screen.read(size)
 
     cfg = client.config
     result = await request(16, struct.pack("<HHII", cfg.width, cfg.height, cfg.fps, 2))
     codec, width, height = struct.unpack_from("<IHH", result)
     if codec != 2 or not 16 <= width <= 4096 or not 16 <= height <= 4096:
-        raise ValueError("Неподдерживаемый формат CarbitLink")
+        raise ValueError(t("carbit.unsupported_format"))
     await request(112)
     async def touch(events):
         for action, slot, x, y in events:
@@ -166,12 +167,12 @@ async def project(client, channels):
                         min(width-1, x*width//client.session.width), min(height-1, y*height//client.session.height), slot)))
 
     client.input_handler = touch
-    client.stage("WAIT_VIDEO", "CarbitLink · ожидание первого кадра")
+    client.stage("WAIT_VIDEO", t("carbit.stage_wait_video"))
     while True:
         await video.write(media(114))
         size, = struct.unpack("<I", await video.read(4))
         if size > 8_500_000:
-            raise ValueError("Слишком большой кадр CarbitLink")
+            raise ValueError(t("carbit.frame_too_large"))
         if size:
             client.video(await video.read(size))
         else:
@@ -182,7 +183,7 @@ async def run(client):
     if not client.sock:
         return await project(client, await wifi(client))
     mux = AccessoryMux(client.sock)
-    client.stage("WAIT_VERSION", "CarbitLink · открытие трёх каналов USB")
+    client.stage("WAIT_VERSION", t("carbit.stage_opening_usb"))
     await asyncio.wait_for(mux.open(), 10)
     channels = {port: Channel(rx, lambda data, p=port: mux.write(p, data)) for port, rx in mux.readers.items()}
     async with asyncio.TaskGroup() as group:

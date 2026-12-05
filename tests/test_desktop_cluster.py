@@ -12,6 +12,7 @@ try:
 except ImportError:
     ClusterPage = None
 
+from hu_lab import i18n
 from hu_lab.cluster import (ClusterState, MAX_ARTWORK_BYTES, MEDIA_INFO, MEDIA_PROGRESS_BAR,
                             MODULE_STATUS, NAVI_NEXT_TURN_INFO, SUBSCRIBE_DONE, SUBSCRIBE_START)
 from hu_lab.desktop_demo import DemoCluster
@@ -26,6 +27,11 @@ class ClusterDisplayTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        previous_lang = i18n.get_language_preference()
+        i18n.set_language('ru')
+        self.addCleanup(i18n.set_language, previous_lang)
 
     @staticmethod
     def cover(image_format='JPEG', size=(256, 256), color='#257f9e'):

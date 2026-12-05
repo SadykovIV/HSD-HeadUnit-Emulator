@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-from hu_lab import modern as m
+from hu_lab import i18n, modern as m
 from hu_lab.desktop_session import DesktopConfig, create_client
 from hu_lab.honda_reference import MD_FEATURE_REQUEST, list_body, repeated_entries
 from hu_lab.protocol import (CMD, VIDEO, HARD_KEY, HU_VERSION, VERSION_MATCH, MD_INFO, VIDEO_INIT, VIDEO_INIT_DONE,
@@ -36,6 +36,11 @@ def phone_proof(challenge):
 
 
 class NegotiationTest(unittest.TestCase):
+    def setUp(self):
+        previous_lang = i18n.get_language_preference()
+        i18n.set_language('ru')
+        self.addCleanup(i18n.set_language, previous_lang)
+
     def session(self, version=(2, 1), **options):
         return m.ModernSession(320, 240, 15, version=version, channel='own-channel', cuid='own-cuid',
                                multitouch=True, theme=1, **options)
@@ -188,6 +193,9 @@ class SocketPeer:
 
 class WireTest(unittest.TestCase):
     def setUp(self):
+        previous_lang = i18n.get_language_preference()
+        i18n.set_language('ru')
+        self.addCleanup(i18n.set_language, previous_lang)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         a, b = socket.socketpair()

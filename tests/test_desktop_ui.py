@@ -26,6 +26,7 @@ try:
 except ImportError:
     desktop = None
 
+from hu_lab import i18n
 from hu_lab.protocol import VIDEO_RESET, VIDEO_PAUSE, VIDEO_START, HARD_KEY, HU_VERSION, fields
 from hu_lab.touch import ACTION3
 from hu_lab.macos_activity import UserInitiatedActivity
@@ -84,7 +85,9 @@ class DesktopWindowTests(unittest.TestCase):
             UserInitiatedActivity(*args, **kwargs, platform="darwin", backend_factory=lambda: self.activity_backend))
         self.activity_patch.start()
         self.addCleanup(self.activity_patch.stop)
-        self.window = desktop.HeadUnitWindow(Path(self.tmp.name))
+        previous_lang = i18n.get_language_preference()
+        self.addCleanup(i18n.set_language, previous_lang)
+        self.window = desktop.HeadUnitWindow(Path(self.tmp.name), language="ru")
         self.window.muted.setChecked(True)
         self.window.transport.setCurrentIndex(self.window.transport.findData("demo"))
         self.window.touch_profile.setCurrentIndex(self.window.touch_profile.findData("action3-multi"))

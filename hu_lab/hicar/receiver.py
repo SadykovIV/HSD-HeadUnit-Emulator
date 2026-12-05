@@ -11,6 +11,7 @@ import sys
 
 import av
 
+from ..i18n import t
 from ..receiver import Listener, send
 from ..platform_support import lock_owner, open_owner_lock, unlock_owner
 from ..receiver_discovery import Advertiser, NEARBY
@@ -29,7 +30,7 @@ def library_path():
     for path in candidates:
         if path.is_file():
             return path
-    raise FileNotFoundError("Отсутствует библиотека HiChain из комплекта HSD HeadUnit Emulator")
+    raise FileNotFoundError(t("hicar.missing_lib"))
 
 
 def identity(client):
@@ -40,7 +41,7 @@ def identity(client):
         lock_owner(owner)
     except OSError as exc:
         owner.close()
-        raise RuntimeError("В другом окне уже открыт сеанс HiCar") from exc
+        raise RuntimeError(t("hicar.session_busy")) from exc
     client.resources.callback(owner.close)
     client.resources.callback(unlock_owner, owner)
     path = root / "identity"
@@ -56,19 +57,19 @@ def identity(client):
             temporary.unlink()
     own = path.read_text(encoding="ascii")
     if not re.fullmatch(r"[A-F0-9]{64}", own):
-        raise ValueError("Повреждён идентификатор сопряжения HiCar")
+        raise ValueError(t("hicar.bad_pairing_id"))
     runtime = hichain.Runtime._active
     if runtime is None:
         runtime = hichain.Runtime(library_path(), root, own)
     if runtime.root != root:
-        raise ValueError("Хранилище HiCar уже открыто из другого каталога")
+        raise ValueError(t("hicar.store_opened_elsewhere"))
     return own, runtime
 
 
 async def chunk(reader):
     data = await reader.read(8192)
     if not data:
-        raise EOFError("Телефон закрыл соединение HiCar")
+        raise EOFError(t("hicar.phone_closed"))
     return data
 
 
@@ -87,17 +88,17 @@ async def authenticate(reader, writer, own, runtime):
             while True:
                 for msg in decoder.feed(await chunk(reader)):
                     if not isinstance(msg, dict) or msg.get("usb_connection", True) not in (True, 1):
-                        raise ValueError("Недействительный проводной сеанс HiCar")
+                        raise ValueError(t("hicar.invalid_wired"))
                     op = msg.get("oper_type")
                     data = msg.get("data")
                     if isinstance(data, str):
                         data = auth_wire.parse_json(data)
                     if not isinstance(data, dict):
-                        raise ValueError("Неверный формат HiChain")
+                        raise ValueError(t("hicar.bad_hichain"))
                     if op == 1 and session is None:
                         peer = data["deviceId"]
                         if not isinstance(peer, str) or not 1 <= len(peer.encode()) <= 64 or data.get("usb_connection") not in (True, 1):
-                            raise ValueError("Неверный идентификатор телефона HiCar")
+                            raise ValueError(t("hicar.bad_phone_id"))
                         session = hichain.Session(runtime, own, peer, pin, package="com.huawei.hicar", service="CarDevice")
                         await reply(1, dict(deviceId=own, devicename="HSD HeadUnit Emulator", has_pin=True,
                                            usb_connection=True, CONNECT_ABILITY_KEY="1", CAR_MODE_ID="12345678"))
@@ -106,13 +107,13 @@ async def authenticate(reader, writer, own, runtime):
                         for packet in packets:
                             await reply(3, json.loads(packet))
                         if code or 1 in session.results:
-                            raise ValueError("HiChain отклонил сопряжение телефона")
+                            raise ValueError(t("hicar.hichain_rejected"))
                         if 0 in session.results:
                             if session.session_key is None or len(session.session_key) not in (16, 32):
-                                raise ValueError("HiChain не подтвердил ключ сеанса")
+                                raise ValueError(t("hicar.no_session_key"))
                             return session.session_key
                     else:
-                        raise ValueError("Нарушен порядок сопряжения HiCar")
+                        raise ValueError(t("hicar.pairing_order"))
     finally:
         if session:
             session.close()
@@ -123,10 +124,10 @@ def business_field(value):
     business, at = nearby.read_uint(value, at)
     length, at = nearby.read_uint(value, at)
     if length > 128 or at + length >= len(value):
-        raise ValueError("Неверный запрос ресурса Nearby")
+        raise ValueError(t("hicar.bad_nearby_resource"))
     proto, at = nearby.read_uint(value, at+length)
     if chan != 6 or proto != 1 or at != len(value):
-        raise ValueError("Неизвестный транспорт Nearby")
+        raise ValueError(t("hicar.unknown_nearby_transport"))
     return business
 
 
@@ -137,7 +138,7 @@ async def run(client):
     entry = await Listener(host).open(stack)
     advertiser = await Advertiser(NEARBY, host, client.config.prefix_length, entry.port).start()
     stack.callback(advertiser.close)
-    client.stage("WAIT_PHONE", f"HiCar · ожидание телефона на USB-сети {host}")
+    client.stage("WAIT_PHONE", t("hicar.stage_wait_phone", host=host))
     reader, writer = await entry.arrival
     client.peer = writer.get_extra_info("peername")[0]
     advertiser.close()
@@ -150,7 +151,7 @@ async def run(client):
     async def pair():
         rx, tx = await auth.arrival
         return await authenticate(rx, tx, own, runtime)
-    client.stage("WAIT_AUTH", "HiCar · обнаружение и сопряжение по USB")
+    client.stage("WAIT_AUTH", t("hicar.stage_wait_auth"))
     try:
         async with asyncio.timeout(55):
             while True:
@@ -163,7 +164,7 @@ async def run(client):
                         for tag, value in nearby.read_tlvs(frame.payload):
                             biz = business_field(value)
                             if tag != 3 or biz not in (19, 20):
-                                raise ValueError("Неизвестный ресурс HiCar")
+                                raise ValueError(t("hicar.unknown_resource"))
                             if biz == 19 and key_task is None:
                                 key_task = asyncio.create_task(pair())
                                 port = auth.port
@@ -171,7 +172,7 @@ async def run(client):
                                 key = await key_task
                                 port = data.port
                             else:
-                                raise ValueError("Нарушен порядок Nearby и HiChain")
+                                raise ValueError(t("hicar.nearby_order"))
                             response = nearby.pack_uint(0) + nearby.pack_uint(port) + value
                             await send(writer, nearby.pack_frame(4, nearby.pack_tlv(4, response)))
                             if biz == 20:
@@ -180,7 +181,7 @@ async def run(client):
                             continue
                         break
                     else:
-                        raise ValueError("Неверное сообщение Nearby")
+                        raise ValueError(t("hicar.bad_nearby_msg"))
                 else:
                     continue
                 break
@@ -188,7 +189,7 @@ async def run(client):
         if key_task:
             key_task.cancel()
             await asyncio.gather(key_task, return_exceptions=True)
-    client.stage("WAIT_VIDEO", "HiCar · согласование дисплея и звука")
+    client.stage("WAIT_VIDEO", t("hicar.stage_wait_video"))
     async with asyncio.timeout(15):
         entry_rx, entry_tx = await data.arrival
         parser = dmsdp_wire.Decoder()
@@ -227,7 +228,7 @@ async def media_session(client, own, key, rx, tx):
                 await send(tx, reply)
             if any(event.get("hisight_endpoint") for event in events):
                 if opened:
-                    raise ValueError("Повторное открытие HiSight")
+                    raise ValueError(t("hicar.hisight_reopen"))
                 opened = True
                 group.create_task(video_control(client, key, session.media_port))
 
@@ -270,7 +271,7 @@ async def video_control(client, key, port):
                 await send(tx, reply)
             session.pending.clear()
             if session.peer_teardown:
-                raise EOFError("Телефон завершил HiSight")
+                raise EOFError(t("hicar.hisight_closed"))
 
 
 async def video_stream(client, key, rx):
@@ -279,7 +280,7 @@ async def video_stream(client, key, rx):
     while True:
         size, = struct.unpack(">I", await rx.readexactly(4))
         if not 12 <= size <= 2*1024*1024:
-            raise ValueError("Недопустимый размер пакета HiSight")
+            raise ValueError(t("hicar.bad_hisight_size"))
         unit = decoder.receive(await asyncio.wait_for(rx.readexactly(size), 8))
         if unit:
             client.video(unit[2])
@@ -297,7 +298,7 @@ async def audio_stream(client, key, sock, speaker):
         if peer != (client.peer, speaker.remote) or not speaker.ready:
             continue
         if len(data) < 20 or data[0] != 171 or int.from_bytes(data[1:3], "big") != len(data)-3:
-            raise ValueError("Неверный пакет звука HiCar")
+            raise ValueError(t("hicar.bad_audio_packet"))
         for record in parser.receive(cipher.decrypt(data[3:])):
             for frame in codec.decode(av.Packet(record["data"])):
                 fmt = (frame.sample_rate, len(frame.layout.channels))

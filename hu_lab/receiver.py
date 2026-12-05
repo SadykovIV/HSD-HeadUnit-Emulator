@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import av
 
 from .audio import MEDIA_INIT, MEDIA_DATA, TTS_INIT, TTS_DATA
+from .i18n import t
 from .protocol import MEDIA, TTS, Packet, protobuf
 from .touch import DOWN, MOVE, UP, CANCEL, POINTER_DOWN, POINTER_UP, profile_name
 
@@ -67,7 +68,7 @@ class ReceiverClient:
         self.decoder_generation = 0
         self.decoded_frames = self.input_packets = self.audio_bytes = 0
         self.pending_touch = {}
-        self.error, self.detail = None, "Подготовка"
+        self.error, self.detail = None, t("receiver.preparing")
         self.halt, self.started = threading.Event(), threading.Event()
         self.stopped = False
         self.loop = self.task = self.thread = self.input_handler = None
@@ -105,7 +106,7 @@ class ReceiverClient:
                 causes = self._causes(exc)
                 failures = [item for item in causes if not isinstance(item, (EOFError, ConnectionResetError, BrokenPipeError))]
                 if self.decoded_frames and not failures:
-                    self.stage("CLOSED", "Телефон завершил проекцию")
+                    self.stage("CLOSED", t("receiver.phone_closed"))
                 else:
                     cause = (failures or causes)[0]
                     self.error = f"{self.detail} — {str(cause) or type(cause).__name__}"
@@ -140,7 +141,7 @@ class ReceiverClient:
         while True:
             await asyncio.sleep(1)
             if self.session.state == "WAIT_VIDEO" and time.monotonic() - self.state_since > 45:
-                raise TimeoutError("Телефон не передал первый декодируемый кадр")
+                raise TimeoutError(t("receiver.first_frame_timeout"))
 
     def stage(self, state, detail):
         self.session.state, self.detail = state, detail
@@ -155,10 +156,10 @@ class ReceiverClient:
 
     def _enqueue(self, events):
         if self.session.state != "STREAMING" or self.halt.is_set():
-            raise ValueError("Проекция пока не готова к вводу")
+            raise ValueError(t("receiver.not_ready_for_input"))
         def offer():
             if self.inputs.full():
-                self.error = "Очередь ввода переполнена"
+                self.error = t("receiver.input_queue_full")
                 self.session.state = "ERROR"
                 self.task.cancel()
             else:
@@ -167,22 +168,22 @@ class ReceiverClient:
 
     def video(self, data):
         if not data or len(data) > 8_500_000:
-            raise ValueError("Недопустимый размер кадра H.264")
+            raise ValueError(t("receiver.bad_h264_size"))
         parts = NAL.split(data)
         if len(parts) < 2 or parts[0]:
-            raise ValueError("Требуется видео H.264 Annex B")
+            raise ValueError(t("receiver.need_annex_b"))
         units = [p for p in parts[1:] if p]
         kinds = {p[0] & 31 for p in units}
         for unit in units:
             typ = unit[0] & 31
             if typ in (7, 8):
                 if len(unit) > 65536:
-                    raise ValueError("Слишком большой набор параметров H.264")
+                    raise ValueError(t("receiver.param_set_too_large"))
                 if typ == 7:
                     from .h264 import parse_sps
                     dims = parse_sps(unit[1:])
                     if max(dims["coded_width"], dims["coded_height"]) > 4096:
-                        raise ValueError("Размер видео больше 4096 пикселей")
+                        raise ValueError(t("receiver.video_too_large"))
                 self.parameter_sets[typ] = b"\0\0\0\1" + unit
         if not kinds.intersection((1, 5)) or not self.decoded_frames and 5 not in kinds:
             return
@@ -200,7 +201,7 @@ class ReceiverClient:
                 self.latest_frame = (bytes(plane), rgb.width, rgb.height, plane.line_size, index)
             self.frame_times.append(time.monotonic())
             if self.session.state != "STREAMING":
-                self.stage("STREAMING", "Проекция активна")
+                self.stage("STREAMING", t("receiver.streaming"))
             if self.on_frame_available:
                 self.on_frame_available()
             if self.on_decoded_frame:
@@ -229,7 +230,7 @@ class ReceiverClient:
     def send_touch_frame(self, frame):
         frame.validate(1 if self.touch_profile == "LEGACY_SINGLE" else 2)
         if frame.generation != self.decoder_generation:
-            raise ValueError("Касание относится к предыдущему кадру")
+            raise ValueError(t("receiver.touch_stale_frame"))
         if frame.action == CANCEL:
             return self.cancel_touch()
         points = frame.pointers if frame.action == MOVE else (frame.pointers[frame.action_index],)
@@ -238,7 +239,7 @@ class ReceiverClient:
         for point in points:
             x, y = int(point.x), int(point.y)
             if not self.input_content_contains(x, y):
-                raise ValueError("Точка за пределами видео")
+                raise ValueError(t("receiver.touch_outside"))
             events.append((action, point.id, x, y))
         self._enqueue(events)
         for _, slot, x, y in events:
@@ -256,7 +257,7 @@ class ReceiverClient:
 
     def hard_key(self, name):
         if name not in self.hard_keys:
-            raise ValueError("Команда недоступна для этого протокола")
+            raise ValueError(t("receiver.unsupported_command"))
         self._enqueue([("key", name)])
 
     def stop(self):
@@ -271,7 +272,7 @@ class ReceiverClient:
         if self.thread:
             self.thread.join(8)
             if self.thread.is_alive():
-                raise RuntimeError("Приёмник ещё завершает соединение")
+                raise RuntimeError(t("receiver.closing"))
         if self.sock:
             self.sock.close()
         self.stopped = True
