@@ -8,28 +8,30 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
                                QSizePolicy, QVBoxLayout, QWidget)
 
 from .cluster import MAX_ARTWORK_BYTES
+from .i18n import get_language, t
 
 
-# CarLife nextTurn values used by Baidu and HeadSwap (AaMeta.T_*).
-TURNS = {
-    1: ('↑', 'Прямо'), 2: ('↗', 'Плавно направо'), 3: ('↱', 'Направо'),
-    4: ('↘', 'Резко направо'), 5: ('↶', 'Разворот'), 6: ('↙', 'Резко налево'),
-    7: ('↰', 'Налево'), 8: ('↖', 'Плавно налево'), 9: ('⟲', 'Въезд на круг'),
-    10: ('↗', 'Выезд с круга'), 11: ('↖', 'Съезд слева'), 12: ('↗', 'Съезд справа'),
-    13: ('↖', 'Слияние слева'), 14: ('↖', 'Держитесь левее'),
-    15: ('↗', 'Слияние справа'), 16: ('↗', 'Держитесь правее'), 17: ('↑', 'Средняя ветвь'),
-    18: ('↖', 'Въезд слева'), 19: ('↗', 'Въезд справа'), 20: ('↖', 'Левая ветвь'),
-    21: ('↗', 'Правая ветвь'), 23: ('●', 'Старт'), 24: ('⚑', 'Пункт назначения'),
-    29: ('≈', 'Паром'),
+# CarLife nextTurn glyphs used by Baidu and HeadSwap (AaMeta.T_*).
+TURN_GLYPHS = {
+    1: '↑', 2: '↗', 3: '↱', 4: '↘', 5: '↶', 6: '↙', 7: '↰', 8: '↖',
+    9: '⟲', 10: '↗', 11: '↖', 12: '↗', 13: '↖', 14: '↖', 15: '↗', 16: '↗',
+    17: '↑', 18: '↖', 19: '↗', 20: '↖', 21: '↗', 23: '●', 24: '⚑', 29: '≈',
 }
+
+
+def turn_info(turn):
+    if turn in TURN_GLYPHS:
+        return TURN_GLYPHS[turn], t(f'turn.{turn}')
+    return '?', t('cluster.unknown_maneuver', turn=turn)
 
 
 def distance_text(meters):
     if meters is None:
         return '—'
     if meters < 1000:
-        return f'{meters} м'
-    return f'{meters / 1000:.1f}'.replace('.', ',') + ' км'
+        return t('cluster.distance_m', meters=meters)
+    km = f'{meters / 1000:.1f}'.replace('.', t('cluster.decimal_sep'))
+    return t('cluster.distance_km', km=km)
 
 
 def turn_pixmap(blob):
@@ -108,21 +110,22 @@ def card(title):
     layout = QVBoxLayout(frame)
     layout.setContentsMargins(14, 12, 14, 12)
     layout.setSpacing(6)
-    layout.addWidget(text_label(title, 'clusterKicker'))
-    return frame, layout
+    kicker = text_label(title, 'clusterKicker')
+    layout.addWidget(kicker)
+    return frame, layout, kicker
 
 
 def waiting_text(subscription, *, music):
     state = subscription.get('state')
     if state == 'unsupported':
-        return 'Подписка не поддерживается'
+        return t('cluster.wait.unsupported')
     if state == 'active':
-        return 'Ожидание трека' if music else 'Ожидание манёвра'
+        return t('cluster.wait.track') if music else t('cluster.wait.maneuver')
     if state == 'requested':
-        return 'Ожидание ответа телефона'
+        return t('cluster.wait.phone')
     if state == 'stopped':
-        return 'Подписка завершена'
-    return 'Нет данных'
+        return t('cluster.wait.stopped')
+    return t('cluster.wait.no_data')
 
 
 class ClusterPage(QWidget):
@@ -136,76 +139,96 @@ class ClusterPage(QWidget):
         layout.setSpacing(9)
         heading = QHBoxLayout()
         heading.setSpacing(6)
-        heading.addWidget(text_label('Подсказки приборки', 'clusterHeading', wrap=True), 1)
-        self.source = text_label('Отключено', 'clusterSource')
+        self.heading_label = text_label(t('cluster.heading'), 'clusterHeading', wrap=True)
+        heading.addWidget(self.heading_label, 1)
+        self.source = text_label(t('cluster.disconnected'), 'clusterSource')
         heading.addWidget(self.source, 0, Qt.AlignVCenter)
         layout.addLayout(heading)
         self.hint = text_label('', 'muted', wrap=True)
         layout.addWidget(self.hint)
 
-        nav, box = card('СЛЕДУЮЩИЙ МАНЁВР')
+        nav, box, self.nav_kicker = card(t('cluster.next_maneuver'))
         row = QHBoxLayout()
         row.setSpacing(10)
         self.arrow = text_label('—', 'clusterArrow')
         self.arrow.setAlignment(Qt.AlignCenter)
         self.arrow.setFixedSize(54, 54)
-        self.arrow.setAccessibleName('Стрелка манёвра')
+        self.arrow.setAccessibleName(t('cluster.acc.arrow'))
         row.addWidget(self.arrow, 0, Qt.AlignVCenter)
         values = QVBoxLayout()
         values.setSpacing(1)
         self.distance = text_label('—', 'clusterValue', elide=True)
-        self.distance.setAccessibleName('Расстояние до манёвра')
+        self.distance.setAccessibleName(t('cluster.acc.distance'))
         values.addWidget(self.distance)
         self.maneuver = text_label('', 'clusterTitle', wrap=True)
         values.addWidget(self.maneuver)
         row.addLayout(values, 1)
         box.addLayout(row)
         self.road = text_label('', 'clusterSecondary', elide=True)
-        self.road.setAccessibleName('Дорога')
+        self.road.setAccessibleName(t('cluster.acc.road'))
         box.addWidget(self.road)
         layout.addWidget(nav)
 
-        music, box = card('СЕЙЧАС ИГРАЕТ')
+        music, box, self.music_kicker = card(t('cluster.now_playing'))
         row = QHBoxLayout()
         row.setSpacing(10)
         self.artwork = QLabel()
         self.artwork.setObjectName('clusterArtwork')
         self.artwork.setFixedSize(64, 64)
         self.artwork.setAlignment(Qt.AlignCenter)
-        self.artwork.setAccessibleName('Обложка альбома')
+        self.artwork.setAccessibleName(t('cluster.acc.artwork'))
         row.addWidget(self.artwork, 0, Qt.AlignVCenter)
         values = QVBoxLayout()
         values.setSpacing(4)
         self.song = text_label('—', 'clusterTitle', elide=True)
-        self.song.setAccessibleName('Композиция')
+        self.song.setAccessibleName(t('cluster.acc.song'))
         values.addWidget(self.song)
         self.artist = text_label('', 'clusterSecondary', elide=True)
-        self.artist.setAccessibleName('Исполнитель')
+        self.artist.setAccessibleName(t('cluster.acc.artist'))
         values.addWidget(self.artist)
         self.album = text_label('', 'muted', elide=True)
-        self.album.setAccessibleName('Альбом')
+        self.album.setAccessibleName(t('cluster.acc.album'))
         values.addWidget(self.album)
         row.addLayout(values, 1)
         box.addLayout(row)
         layout.addWidget(music)
 
-        self.demo_button = QPushButton('Запустить демо приборки')
+        self.demo_button = QPushButton(t('cluster.start_demo'))
         self.demo_button.clicked.connect(start_demo)
         layout.addWidget(self.demo_button)
         self._rendered = None
         self._icon = None
         self._artwork = None
+        self._last_cluster = None
+        self._last_demo = False
         self.refresh(None, demo=False)
 
+    def retranslate_ui(self):
+        self.heading_label.setText(t('cluster.heading'))
+        self.nav_kicker.setText(t('cluster.next_maneuver'))
+        self.music_kicker.setText(t('cluster.now_playing'))
+        self.arrow.setAccessibleName(t('cluster.acc.arrow'))
+        self.distance.setAccessibleName(t('cluster.acc.distance'))
+        self.road.setAccessibleName(t('cluster.acc.road'))
+        self.artwork.setAccessibleName(t('cluster.acc.artwork'))
+        self.song.setAccessibleName(t('cluster.acc.song'))
+        self.artist.setAccessibleName(t('cluster.acc.artist'))
+        self.album.setAccessibleName(t('cluster.acc.album'))
+        self.demo_button.setText(t('cluster.start_demo'))
+        self._rendered = None
+        self.refresh(self._last_cluster, demo=self._last_demo)
+
     def refresh(self, cluster, *, demo):
+        self._last_cluster = cluster
+        self._last_demo = demo
         snapshot = cluster.snapshot() if cluster is not None else {}
-        key = (cluster, snapshot.get('revision'), demo)
+        key = (cluster, snapshot.get('revision'), demo, get_language())
         if key == self._rendered:
             return
         self._rendered = key
-        self.source.setText('Демо' if demo else ('CarLife' if cluster is not None else 'Отключено'))
-        hint = ('Демонстрационный маршрут и музыка.' if demo else
-                ('Подключите телефон или запустите демо.' if cluster is None else ''))
+        self.source.setText(t('cluster.demo') if demo else ('CarLife' if cluster is not None else t('cluster.disconnected')))
+        hint = (t('cluster.hint_demo') if demo else
+                (t('cluster.hint_idle') if cluster is None else ''))
         self.hint.setText(hint)
         self.hint.setVisible(bool(hint))
         self.demo_button.setVisible(cluster is None)
@@ -213,7 +236,7 @@ class ClusterPage(QWidget):
         nav = snapshot.get('navigation') or {}
         music = snapshot.get('music') or {}
         turn = nav.get('turn_id')
-        glyph, name = TURNS.get(turn, ('?', f'Манёвр {turn}'))
+        glyph, name = turn_info(turn)
         self.maneuver.setText(name if nav else waiting_text(subscriptions.get('navigation', {}), music=False))
         self.distance.setText(distance_text(nav.get('distance_m')))
         self.arrow.setVisible(bool(nav))
@@ -229,7 +252,7 @@ class ClusterPage(QWidget):
             else:
                 self.arrow.setText(glyph if nav else '—')
         self.song.setText(music.get('title') or (waiting_text(subscriptions.get('music', {}), music=True)
-                                                 if not music else 'Без названия'))
+                                                 if not music else t('cluster.untitled')))
         self.artist.setText(music.get('artist') or '')
         self.album.setText(music.get('album') or '')
         self.artist.setVisible(bool(self.artist.text()))

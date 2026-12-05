@@ -26,6 +26,7 @@ try:
 except ImportError:
     desktop = None
 
+from hu_lab import i18n
 from hu_lab.macos_activity import UserInitiatedActivity
 from hu_lab.macos_touch import TrackpadSnapshot
 from hu_lab.protocol import FrameParser, Packet, TOUCH, TOUCH_ACTION
@@ -49,7 +50,9 @@ class DesktopInputWindowTests(unittest.TestCase):
             UserInitiatedActivity(*args, **kwargs, platform="test"))
         activity.start()
         self.addCleanup(activity.stop)
-        self.window = desktop.HeadUnitWindow(Path(self.tmp.name))
+        previous_lang = i18n.get_language_preference()
+        self.addCleanup(i18n.set_language, previous_lang)
+        self.window = desktop.HeadUnitWindow(Path(self.tmp.name), language="ru")
         self.window.muted.setChecked(True)
         self.window.transport.setCurrentIndex(self.window.transport.findData("demo"))
         self.window.width.setValue(320)

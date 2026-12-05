@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from hu_lab import windows_setup_launcher as setup
+from hu_lab import i18n, windows_setup_launcher as setup
 
 
 class Target:
@@ -21,6 +21,9 @@ class Target:
 
 class SetupLauncherTests(unittest.TestCase):
     def setUp(self):
+        previous_lang = i18n.get_language_preference()
+        i18n.set_language("ru")
+        self.addCleanup(i18n.set_language, previous_lang)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()

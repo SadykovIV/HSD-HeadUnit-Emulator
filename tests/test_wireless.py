@@ -236,6 +236,10 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual([phone.host for phone in phones], ['127.0.0.1'])
 
     def test_busy_beacon_port_has_manual_address_guidance(self):
+        from hu_lab import i18n
+        previous_lang = i18n.get_language_preference()
+        i18n.set_language('ru')
+        self.addCleanup(i18n.set_language, previous_lang)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
             listener.bind(('', 0))
             with self.assertRaisesRegex(OSError, 'введите IP'):

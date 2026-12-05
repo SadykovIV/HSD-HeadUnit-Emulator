@@ -14,6 +14,7 @@ import threading
 from functools import partial
 import uuid
 
+from .i18n import t
 from .receiver import ACCESSORIES, MODES, ReceiverClient
 from .client import HUClient
 from .cluster import DesktopClusterSession, MEDIA_INFO, MEDIA_PROGRESS_BAR, MODULE_STATUS, NAVI_NEXT_TURN_INFO, SUBSCRIBE_DONE
@@ -244,7 +245,7 @@ class DesktopConfig:
             raise ValueError("Unknown CarLife protocol profile")
         if self.profile in VERSIONS and any(not isinstance(s, str) or len(s) > 128 or
                 (s and not s.isprintable()) for s in (self.oem_channel, self.cuid)):
-            raise ValueError("Канал и CUID CarLife должны содержать до 128 печатных символов")
+            raise ValueError(t("config.channel_cuid_length"))
         if any(type(v) is not int for v in (self.width, self.height, self.fps)) or not (
                 64 <= self.width <= 4096 and 64 <= self.height <= 4096 and 1 <= self.fps <= 60):
             raise ValueError("Projection mode must be 64..4096 pixels and 1..60 FPS")
@@ -255,7 +256,7 @@ class DesktopConfig:
             from ipaddress import IPv4Address
             addr = IPv4Address(self.host)
             if addr.is_multicast or addr.is_unspecified or not 1 <= self.prefix_length <= 32:
-                raise ValueError("Выберите локальный IPv4-адрес сетевого интерфейса")
+                raise ValueError(t("config.select_ipv4"))
         if self.transport in ("tcp", "wifi", "ncm"):
             if not isinstance(self.host, str) or not self.host.strip() or any(c.isspace() for c in self.host):
                 raise ValueError("Enter a TCP hostname or IP address, without a URL scheme or spaces")
@@ -341,8 +342,7 @@ class AuthenticatedClient(DesktopV2Client):
             super()._check_native_handshake_deadline()
         except ProtocolError as error:
             if self.session.state == 'WAIT_VERSION' and self.pre_version_status_packets:
-                raise ProtocolError('Телефон присылает статус прежнего USB-сеанса. Для смены версии в HSD '
-                                    'остановите подключение на телефоне, нажмите «Подключить» и повторите на ГУ.') from error
+                raise ProtocolError(t('session.prev_usb_status')) from error
             raise
 
     def send(self, packet):
@@ -359,7 +359,7 @@ class AuthenticatedClient(DesktopV2Client):
                     self._check_native_handshake_deadline()
                     self.pre_version_status_packets += 1
                     if self.pre_version_status_packets > 64:
-                        raise ProtocolError('USB: слишком много сообщений до согласования версии CarLife')
+                        raise ProtocolError(t('session.too_many_pre_version'))
                     return
                 packet = self.session.crypto.transform(packet, outbound=False)
                 return super()._receive_packet(packet, video, received_ns)

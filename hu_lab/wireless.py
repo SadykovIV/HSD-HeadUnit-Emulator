@@ -15,6 +15,7 @@ import struct
 import threading
 import time
 
+from .i18n import t
 from .protocol import CMD, TOUCH, UPDATE, VIDEO, VIDEO_HEARTBEAT, MAX_INNER, FrameParser, Packet, ProtocolError
 
 CHANNEL_PORTS = {1: 7240, 2: 8240, 3: 9240, 4: 9241, 5: 9242, 6: 9340}
@@ -28,9 +29,7 @@ PROBE = b'{"carlifehost":"carlife"}'
 class WirelessConnectionError(ConnectionError):
     def __init__(self, host, channel, port, error, connected):
         name = CHANNEL_NAMES.get(channel, "DNS")
-        super().__init__(f"Wi-Fi: не удалось открыть {name} ({host}:{port}). "
-                         f"Включите беспроводное ожидание в HeadSwap и подключите компьютер "
-                         f"к той же сети или точке доступа телефона. Причина: {error}")
+        super().__init__(t("wireless.open_failed", name=name, host=host, port=port, error=error))
         self.connection_failure = dict(stage="wireless_connect", reason="tcp6_channel_unavailable",
             host=host, channel=name, port=port, connected_channels=list(connected),
             all_channels_required=True, cause=f"{type(error).__name__}: {error}")
@@ -195,7 +194,7 @@ class TCP6Stream:
                 if self.peer_eof is not None:
                     channel = self.peer_eof
                     self.parsers[channel].eof()
-                    raise ConnectionError(f"Wi-Fi: канал {CHANNEL_NAMES[channel]} закрыт телефоном")
+                    raise ConnectionError(t("wireless.channel_closed", channel=CHANNEL_NAMES[channel]))
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise socket.timeout("Wi-Fi receive timeout")
@@ -283,8 +282,7 @@ def discover_phones(timeout=4.5, *, port=BEACON_PORT, probe_port=PROBE_PORT, tar
         try:
             listener.bind(("", port))
         except OSError as error:
-            raise OSError(f"Wi-Fi: UDP {port} занят или недоступен. Закройте другой поиск CarLife "
-                          "или введите IP телефона вручную.") from error
+            raise OSError(t("wireless.udp_busy", port=port)) from error
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             probe.bind(("", 0))
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)

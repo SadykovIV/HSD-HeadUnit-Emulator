@@ -17,15 +17,24 @@ from .protocol import (Packet, FrameParser, CMD, VIDEO, MEDIA, TOUCH, HU_VERSION
 from .cluster import (MEDIA_INFO, MEDIA_PROGRESS_BAR, MODULE_STATUS, NAVI_NEXT_TURN_INFO,
                       SUBSCRIBE, SUBSCRIBE_DONE, SUBSCRIBE_START, SUBSCRIBE_STOP)
 from .honda_reference import list_body, repeated_entries
+from .i18n import t
 from .modern import SET_THEME, GET_THEME, MD_THEME, HU_CHALLENGE, MD_PROOF, MD_AUTHEN_RESULT, STATISTIC_INFO
 
 
 class DemoCluster:
     """Synthetic MD. Emit route/track packets only for modules the HU started."""
-    route = ((3, 'Набережная', 350), (7, 'Садовая улица', 120), (1, 'Проспект Мира', 1500))
-    tracks = (('Ночной рейс', 'Городские огни'), ('За поворотом', 'Северный ветер'))
 
     def __init__(self):
+        self.route = (
+            (3, t('demo.road.1'), 350),
+            (7, t('demo.road.2'), 120),
+            (1, t('demo.road.3'), 1500),
+        )
+        self.tracks = (
+            (t('demo.track.1.title'), t('demo.track.1.artist')),
+            (t('demo.track.2.title'), t('demo.track.2.artist')),
+        )
+        self.album_name = t('demo.album')
         self.subscribed = set()
         self.started = None
         self.last_tick = self.last_song = None
@@ -89,7 +98,7 @@ class DemoCluster:
             song = (tick // 12) % len(self.tracks)
             if song != self.last_song:
                 title, artist = self.tracks[song]
-                info = protobuf(f1='CarLife Demo', f2=title, f3=artist, f4='Демо-маршрут',
+                info = protobuf(f1='CarLife Demo', f2=title, f3=artist, f4=self.album_name,
                                 f5=self.cover(song), f6=12, f7=2, f8=str(song), f9=0)
                 packets.append(Packet(CMD, MEDIA_INFO, info))
                 self.last_song = song

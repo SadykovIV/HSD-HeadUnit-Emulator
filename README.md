@@ -6,7 +6,7 @@ A desktop head unit for CarLife, CarbitLink, WeLink A1 and Huawei HiCar. Select 
 
 The Windows ZIP includes the offline WinUSB installation kit and Zadig 2.9. Select **Драйверы USB** to open the setup for your transport. Huawei HiCar uses a CDC-NCM network adapter.
 
-**The application interface is currently in Russian.** This is not an official Baidu or Honda product. It does not install Android components or modify device firmware.
+**The application interface supports English, Russian, Simplified Chinese, and Traditional Chinese (auto-detected from the system locale by default, with a selector in the bottom-right footer).** This is not an official Baidu or Honda product. It does not install Android components or modify device firmware.
 
 The renamed app uses your existing CarLife settings and reports. The original project is [Carlife_on_box](https://github.com/SadykovIV/Carlife_on_box).
 

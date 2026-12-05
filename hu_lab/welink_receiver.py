@@ -5,6 +5,7 @@ import struct
 
 from . import __version__
 from .accessory_records import BulkRecords
+from .i18n import t
 from .protocol import MEDIA, TTS
 
 HEADER = struct.Struct(">2sBBI")
@@ -41,7 +42,7 @@ async def run(client):
         if touch:
             await write(8, b"motionevent3 comm")
 
-    client.stage("WAIT_VERSION", "WeLink · согласование с телефоном")
+    client.stage("WAIT_VERSION", t("welink.stage_negotiating"))
     client.input_handler = input_events
     ready = False
     async def heartbeat():
@@ -51,7 +52,7 @@ async def run(client):
                 await command("reqHeartbeat", dict(heartbeatType=1))
             else:
                 if attempts == 5:
-                    raise TimeoutError("Телефон не подтвердил WeLink")
+                    raise TimeoutError(t("welink.timeout"))
                 await handshake()
                 attempts += 1
             await asyncio.sleep(2)
@@ -62,21 +63,21 @@ async def run(client):
             async with asyncio.timeout(15):
                 magic, kind, ext, size = HEADER.unpack(await bulk.read(8))
                 if magic != b"WL" or ext > size or size > 2*1024*1024:
-                    raise ValueError("Неверный заголовок WeLink")
+                    raise ValueError(t("welink.bad_header"))
                 body = (await bulk.read(size))[ext:]
             if kind == 107:
-                raise ValueError("Телефон запросил профиль WeLink TLS. Поддерживается открытый профиль A1.")
+                raise ValueError(t("welink.tls_unsupported"))
             if kind == 9:
                 msg = json.loads(body)
                 cmd = msg["command"]
                 method, data = cmd["method"], cmd.get("extData", {})
                 if msg.get("moduleName") == "WeLink_SDK" and method == "responseWeLink" and not ready:
                     if (data.get("state"), data.get("errCode"), data.get("responseCode")) != (1, 0, 0) or data.get("codecMode") not in (2, 3):
-                        raise ValueError("Телефон отклонил параметры WeLink AVC")
+                        raise ValueError(t("welink.avc_rejected"))
                     await write(8, f"config {client.config.fps}".encode())
                     await command("onHuSourceChange", {"status": "1"})
                     ready = True
-                    client.stage("WAIT_VIDEO", "WeLink · ожидание первого кадра")
+                    client.stage("WAIT_VIDEO", t("welink.stage_wait_video"))
                 elif ready and msg.get("moduleName") == "WeLink" and method == "onHuSendPcm":
                     state = data.get("pcmState")
                     if type(state) is int and 1 <= state <= 6:
@@ -89,7 +90,7 @@ async def run(client):
                 pcm = body[24:]
                 if (magic != 0x55aa or cmd != 10 or src > 5 or size != len(body)-16 or play or series > 2
                         or channels not in (1, 2) or bits != 16 or not 8000 <= rate <= 96000 or len(pcm) % (channels*2)):
-                    raise ValueError("Неверные параметры WeLink PCM")
+                    raise ValueError(t("welink.bad_pcm"))
                 client.pcm(pcm, rate, channels, TTS if src == 0 else MEDIA)
                 if series in (1, 2):
                     await write(18, AUDIO.pack(0x55aa, 40010 if series == 1 else 40020, src, 0, 0, 0, 0))

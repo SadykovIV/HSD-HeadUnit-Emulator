@@ -16,6 +16,7 @@ from . import __version__
 from .cluster import DesktopClusterSession, REQUEST_IDS, SUBSCRIBE, SUBSCRIBE_DONE
 from .honda_reference import (CAR_DATA_SUBSCRIBE, CAR_DATA_DONE, MD_AUTHEN_RESULT, MD_FEATURE_REQUEST,
                               HU_FEATURE_RESPONSE, STATISTIC_INFO, list_body, repeated_entries)
+from .i18n import t
 from .protocol import (AUTH_IDS, CMD, VIDEO_HEARTBEAT, HU_INFO, HU_VERSION, MD_INFO, VERSION_MATCH,
                        VIDEO_INIT, VIDEO_INIT_DONE, VIDEO_RESET, HUSession, Packet, ProtocolError, fields, protobuf)
 
@@ -60,7 +61,7 @@ def load_oem_registration(path, channel):
         if not record.get('uuid') and ('vehicle_id' in record or 'bt_address' in record):
             raise ValueError
     except (OSError, UnicodeError, ValueError, RecursionError):
-        raise ValueError('Проверьте JSON активации OEM: сертификат или UUID с каналом и vehicle_id') from None
+        raise ValueError(t('modern.bad_oem_json')) from None
     return record
 
 
@@ -80,7 +81,7 @@ class ContentEncryption:
 
     def public_key(self):
         if self.state not in ('idle', 'offered'):
-            raise AuthError('CarLife запросил повторный обмен ключами в открытом сеансе')
+            raise AuthError(t('modern.rekey_open'))
         if self._private is None:
             self._private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         der = self._private.public_key().public_bytes(serialization.Encoding.DER,
@@ -91,20 +92,20 @@ class ContentEncryption:
     def accept_key(self, body):
         wrapped = fields(body).get(1)
         if self.state != 'offered' or not isinstance(wrapped, bytes) or len(wrapped) > 512:
-            raise AuthError('CarLife прислал ключ AES вне согласованного обмена')
+            raise AuthError(t('modern.aes_unexpected'))
         try:
             key = self._private.decrypt(base64.b64decode(wrapped, validate=True), rsa_padding.PKCS1v15())
             if len(key) not in (16, 24, 32):
                 raise ValueError('invalid key length')
             self._cipher = Cipher(algorithms.AES(key), modes.ECB())
         except ValueError:
-            raise AuthError('CarLife не удалось согласовать ключ AES') from None
+            raise AuthError(t('modern.aes_failed')) from None
         self._private = None
         self.state = 'key_received'
 
     def activate(self):
         if self.state != 'key_received':
-            raise AuthError('CarLife запросил шифрование до получения ключа AES')
+            raise AuthError(t('modern.encrypt_before_key'))
         self.state = 'active'
 
     def transform(self, packet, *, outbound):
@@ -120,7 +121,7 @@ class ContentEncryption:
                 unpad = padding.PKCS7(128).unpadder()
                 data = unpad.update(codec.update(packet.payload) + codec.finalize()) + unpad.finalize()
             except ValueError:
-                raise AuthError('CarLife прислал некорректный зашифрованный пакет') from None
+                raise AuthError(t('modern.bad_ciphertext')) from None
         return Packet(packet.channel, packet.message, data, packet.timestamp)
 
 
@@ -152,16 +153,16 @@ class ModernSession(DesktopClusterSession, HUSession):
         if self.deadline is not None and time.monotonic() >= self.deadline:
             self.state = 'BLOCKED_AUTH'
             if self.identity is None:
-                stage = 'данные телефона MD_INFO'
+                stage = t('modern.stage.md_info')
             elif not self.phone_verified:
-                stage = 'ответ телефона на запрос ГУ'
+                stage = t('modern.stage.md_proof')
             elif not self.hu_accepted:
-                stage = 'решение телефона о допуске ГУ'
+                stage = t('modern.stage.hu_accepted')
             elif self.activation == 'pending':
-                stage = 'решение телефона об активации OEM'
+                stage = t('modern.stage.oem_activation')
             else:
-                stage = 'завершение обмена ключами'
-            raise AuthError(f'Истекло время ожидания CarLife: {stage}')
+                stage = t('modern.stage.key_exchange')
+            raise AuthError(t('modern.auth_timeout', stage=stage))
 
     def status(self):
         return dict(requested_version=f'{self.protocol_major}.{self.minor}', md_protocol_version=self.peer_version,
@@ -185,15 +186,15 @@ class ModernSession(DesktopClusterSession, HUSession):
         info = fields(packet.payload)
         parts = [info.get(k, b'') for k in (4, 14, 20)]
         if any(not isinstance(p, bytes) or len(p) > 4096 for p in parts) or not any(parts):
-            raise AuthError('В MD_INFO нет данных для проверки телефона CarLife')
+            raise AuthError(t('modern.no_md_info_identity'))
         try:
             identity = tuple(p.decode('utf-8') for p in parts)
         except UnicodeError:
-            raise AuthError('В MD_INFO некорректная кодировка идентификатора телефона') from None
+            raise AuthError(t('modern.bad_md_info_encoding')) from None
         super().receive(packet)
         if self.identity is not None:
             if self.identity != identity:
-                raise AuthError('Идентификатор телефона изменился во время сеанса CarLife')
+                raise AuthError(t('modern.identity_changed'))
             return []
         self.identity, self.nonce = identity, secrets.token_hex(16)
         return [Packet(CMD, HU_INFO, protobuf(f1=platform.system(), f4='HeadUnit Emulator',
@@ -209,12 +210,12 @@ class ModernSession(DesktopClusterSession, HUSession):
 
     def _receive(self, p):
         if self.state == 'BLOCKED_AUTH':
-            raise AuthError('Сеанс CarLife завершён при авторизации')
+            raise AuthError(t('modern.session_blocked'))
         if p.message == VERSION_MATCH:
             match = fields(p.payload)
             if match.get(1) != 1:
                 self.state = 'VERSION_REJECTED'
-                raise ProtocolError(f'Телефон отклонил версию протокола {self.profile}')
+                raise ProtocolError(t('modern.version_rejected', profile=self.profile))
             if self.state != 'WAIT_VERSION':
                 self.duplicates += 1
                 return []
@@ -232,7 +233,7 @@ class ModernSession(DesktopClusterSession, HUSession):
             return replies
         if self.state in ('NEW', 'WAIT_VERSION'):
             if p.message != VIDEO_HEARTBEAT:
-                raise ProtocolError('CarLife сообщение до согласования версии')
+                raise ProtocolError(t('modern.pre_version_msg'))
             return []
         if p.message == MD_INFO:
             return self._challenge(p)
@@ -243,19 +244,19 @@ class ModernSession(DesktopClusterSession, HUSession):
             self.phone_verified = valid
             verdict = Packet(CMD, HU_VERDICT, protobuf(f1=int(valid)))
             if not valid:
-                raise AuthError('Ответ телефона на запрос авторизации CarLife не прошёл проверку', verdict)
+                raise AuthError(t('modern.bad_phone_proof'), verdict)
             return self._finish([verdict])
         if p.message == MD_AUTHEN_RESULT:
             self.hu_accepted = fields(p.payload).get(1) == 1
             ack = Packet(CMD, HU_ACK)
             if not self.hu_accepted:
-                raise AuthError('Телефон отклонил авторизацию ГУ. Проверьте канал и CUID, выданные для вашего ГУ.', ack)
+                raise AuthError(t('modern.hu_rejected'), ack)
             return self._finish([ack])
         if p.message == MD_FEATURE_REQUEST:
             entries = repeated_entries(p.payload, bytes) if p.payload else []
             if any(e[1] == b'CONTENT_ENCRYPTION' and e.get(2) == 1 for e in entries):
                 if self.state in ('WAIT_INIT', 'STREAMING', 'PAUSED') and self.crypto.state != 'active':
-                    raise AuthError('Телефон потребовал шифрование после начала согласования видео')
+                    raise AuthError(t('modern.late_encryption'))
                 self.require_encryption = True
             features = [dict(f1='CONTENT_ENCRYPTION', f2=int(self.require_encryption)),
                         dict(f1='MULTI_TOUCH', f2=int(self.multitouch))]
@@ -263,7 +264,7 @@ class ModernSession(DesktopClusterSession, HUSession):
         if p.message == MD_ACTIVE_DONE:
             if fields(p.payload).get(1) != 1:
                 self.activation = 'rejected'
-                raise AuthError('Телефон отклонил активацию OEM для этого ГУ')
+                raise AuthError(t('modern.oem_rejected'))
             if self.activation == 'pending':
                 self.activation = 'accepted'
             return self._finish([])
@@ -281,14 +282,14 @@ class ModernSession(DesktopClusterSession, HUSession):
                 self.deadline = None
             return self._finish([Packet(CMD, HU_CIPHER_READY)])
         if p.message in AUTH_IDS or p.message in (0x16001, 0x16002):
-            raise AuthError(f'Требуется другой способ авторизации или активации CarLife (0x{p.message:05x})')
+            raise AuthError(t('modern.other_auth_required', message=p.message))
         if p.message == CAR_DATA_SUBSCRIBE:
             if not p.payload:
                 return []
             return [Packet(CMD, CAR_DATA_DONE, list_body([dict(f1=e[1], f2=0) for e in repeated_entries(p.payload)]))]
         if self.state == 'WAIT_AUTH':
             if (p.channel != CMD and p.message != VIDEO_HEARTBEAT) or p.message == VIDEO_INIT_DONE:
-                raise AuthError('Телефон начал проекцию до завершения авторизации CarLife')
+                raise AuthError(t('modern.premature_projection'))
             return []
         if p.message == MD_THEME:
             mode = fields(p.payload).get(1)
