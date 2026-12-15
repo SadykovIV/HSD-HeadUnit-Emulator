@@ -9,7 +9,6 @@ import socket
 import struct
 import sys
 
-import av
 
 from ..receiver import Listener, send
 from ..platform_support import lock_owner, open_owner_lock, unlock_owner
@@ -289,9 +288,8 @@ async def audio_stream(client, key, sock, speaker):
     cipher = Cipher(key, 65536)
     client.resources.callback(cipher.close)
     parser = Audio()
-    codec = av.CodecContext.create("aac", "r")
-    resampler = None
-    parameters = None
+    from ..receiver import AACDecoder
+    decoder = AACDecoder(client)
     while True:
         data, peer = await asyncio.get_running_loop().sock_recvfrom(sock, 65536)
         if peer != (client.peer, speaker.remote) or not speaker.ready:
@@ -299,10 +297,4 @@ async def audio_stream(client, key, sock, speaker):
         if len(data) < 20 or data[0] != 171 or int.from_bytes(data[1:3], "big") != len(data)-3:
             raise ValueError("Неверный пакет звука HiCar")
         for record in parser.receive(cipher.decrypt(data[3:])):
-            for frame in codec.decode(av.Packet(record["data"])):
-                fmt = (frame.sample_rate, len(frame.layout.channels))
-                if parameters != fmt:
-                    resampler = av.AudioResampler(format="s16", layout=frame.layout.name, rate=frame.sample_rate)
-                    parameters = fmt
-                for pcm in resampler.resample(frame):
-                    client.pcm(bytes(pcm.planes[0])[:pcm.samples*fmt[1]*2], *fmt)
+            decoder.receive(record["data"])

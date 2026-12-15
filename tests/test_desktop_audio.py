@@ -20,6 +20,17 @@ def init(channel=MEDIA, rate=48000, channels=2, bits=16):
 
 
 class PCMPlaybackTest(unittest.TestCase):
+    def test_silence_is_distinct_from_missing_input(self):
+        queue = audio.PCMPlaybackBuffer()
+        queue.submit(init())
+        queue.submit(Packet(MEDIA, audio.MEDIA_DATA, bytes(3840)))
+        self.assertTrue(queue.snapshot()["MEDIA"]["receiving"])
+        self.assertFalse(queue.snapshot()["MEDIA"]["signal"])
+        queue.submit(Packet(MEDIA, audio.MEDIA_DATA, b"\0\x10\0\0" * 100))
+        self.assertTrue(queue.snapshot()["MEDIA"]["signal"])
+        queue.reset()
+        self.assertFalse(queue.snapshot()["MEDIA"]["signal"])
+
     def test_fragmented_stereo_frames_survive_packet_and_read_boundaries(self):
         queue = audio.PCMPlaybackBuffer()
         queue.submit(init())
@@ -276,6 +287,28 @@ class QtPlaybackContractTest(unittest.TestCase):
         self.player.set_output_device(None)
         self.player._pump()
         self.assertIsNone(self.player.snapshot()["lanes"]["MEDIA"]["output_error"])
+
+    def test_float_only_speaker_resamples_mono_and_stereo(self):
+        import struct
+        out = audio.QAudioFormat()
+        out.setSampleFormat(audio.QAudioFormat.SampleFormat.Float)
+        out.setSampleRate(48000)
+        out.setChannelCount(2)
+        with patch.object(_FakeDevice, "isFormatSupported", return_value=False), \
+                patch.object(_FakeDevice, "preferredFormat", return_value=out, create=True):
+            for rate, channels in [(44100,2), (48000,2), (16000,1), (8000,1)]:
+                self.player.reset()
+                self.buffer.submit(init(rate=rate, channels=channels))
+                self.buffer.submit(Packet(MEDIA, audio.MEDIA_DATA, b"\0\x10" * (rate//50 * channels)))
+                for _ in range(3000):
+                    self.player._pump()
+                    if not self.player.outputs[MEDIA]["pending"]:
+                        break
+                result = self.player.snapshot()["lanes"]["MEDIA"]
+                self.assertIsNone(result["output_error"])
+                self.assertTrue(result["output_format"]["converted"])
+                self.assertEqual(result["output_format"]["sample_rate"], 48000)
+                self.assertGreater(struct.unpack_from("<f", _FakeSink.instances[-1].data, 64)[0], .05)
 
     def test_new_session_resets_counters_and_old_sink(self):
         self.buffer.submit(init())

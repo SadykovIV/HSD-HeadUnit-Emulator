@@ -12,6 +12,7 @@ import math
 import struct
 import threading
 import time
+import sys
 
 from .audio import (PcmFormat, MEDIA_INIT, MEDIA_DATA, MEDIA_STOP, MEDIA_PAUSE,
                     MEDIA_RESUME, TTS_INIT, TTS_DATA, TTS_STOP)
@@ -32,6 +33,8 @@ class _Lane:
     size: int = 0
     partial: bytes = b""
     received_bytes: int = 0
+    last_signal: float = 0.0
+    last_packet: float = 0.0
     dequeued_bytes: int = 0
     dropped_bytes: int = 0
     packets: int = 0
@@ -83,6 +86,7 @@ class PCMPlaybackBuffer:
                     fmt = PcmFormat.parse(packet.payload)
                     self._discard(lane)
                     lane.format, lane.state, lane.last_error = fmt, "READY", None
+                    lane.last_signal = lane.last_packet = 0.
                     lane.generation += 1
                 elif packet.message == data_id:
                     limit = 100 * 1024 if packet.channel == MEDIA else 50 * 1024
@@ -99,6 +103,13 @@ class PCMPlaybackBuffer:
                     joined = lane.partial + packet.payload
                     count = len(joined) // frame * frame
                     pcm, lane.partial = joined[:count], joined[count:]
+                    if pcm:
+                        lane.last_packet = time.monotonic()
+                        samples = memoryview(pcm).cast("h" if lane.format.bits == 16 else "B")
+                        zero = 0 if lane.format.bits == 16 else 128
+                        threshold = 16 if lane.format.bits == 16 else 0
+                        if any(abs(s-zero) > threshold for s in samples[::(len(samples)//1024) | 1]):
+                            lane.last_signal = lane.last_packet
                     self._expire(lane)
                     maximum = max(frame, int(lane.format.bytes_per_second * self.max_seconds) // frame * frame)
                     if len(pcm) > maximum:
@@ -171,6 +182,8 @@ class PCMPlaybackBuffer:
                     "queued_bytes": lane.size, "partial_bytes": len(lane.partial),
                     "queued_ms": 1000 * lane.size / lane.format.bytes_per_second if lane.format else 0,
                     "received_bytes": lane.received_bytes, "dequeued_bytes": lane.dequeued_bytes,
+                    "receiving": bool(lane.last_packet and time.monotonic() - lane.last_packet < 1),
+                    "signal": bool(lane.last_signal and time.monotonic() - lane.last_signal < 1),
                     "dropped_bytes": lane.dropped_bytes, "packets": lane.packets,
                     "errors": lane.errors, "last_error": lane.last_error}
             return result
@@ -183,6 +196,7 @@ class PCMPlaybackBuffer:
                 lane.generation += 1
                 lane.state = "CLOSED" if close else "IDLE"
                 lane.format, lane.last_error = None, None
+                lane.last_signal = lane.last_packet = 0.
                 if clear_statistics:
                     lane.received_bytes = lane.dequeued_bytes = lane.dropped_bytes = 0
                     lane.packets = lane.errors = 0
@@ -198,6 +212,28 @@ except ImportError:
     Slot = lambda *_: lambda function: function
 
 
+class PCMConverter:
+    """Keep one resampler per stream so packet boundaries do not reset its filter."""
+    def __init__(self, source, target):
+        import av
+        self.av = av
+        self.source = source
+        self.target = target
+        layouts = {1: "mono", 2: "stereo", 4: "quad", 6: "5.1", 8: "7.1"}
+        formats = {"Int16": "s16", "Int32": "s32", "Float": "flt", "UInt8": "u8"}
+        self.resampler = av.AudioResampler(format=formats[target.sampleFormat().name],
+                                           layout=layouts[target.channelCount()], rate=target.sampleRate())
+
+    def convert(self, data):
+        frame = self.av.AudioFrame(format="s16" if self.source.bits == 16 else "u8",
+                                   layout="stereo" if self.source.channels == 2 else "mono",
+                                   samples=len(data) // self.source.frame_bytes)
+        frame.sample_rate = self.source.sample_rate
+        frame.planes[0].update(data)
+        return b"".join(bytes(block.planes[0])[:block.samples * self.target.bytesPerFrame()]
+                        for block in self.resampler.resample(frame))
+
+
 class _PlaybackOutput(QObject):
     """All Qt audio devices, sinks and timers have the affinity of this object."""
     def __init__(self, buffer):
@@ -207,6 +243,9 @@ class _PlaybackOutput(QObject):
         self.device_id = None
         self.outputs = {}
         self.output_errors = {}
+        self.last_output = {}
+        self.last_write = {}
+        self.retries = {}
         self.written_bytes = {channel: 0 for channel in LANES}
         self.closed = False
         self.timer = None
@@ -243,6 +282,7 @@ class _PlaybackOutput(QObject):
         self.set_volume(self.volume)
 
     def _stop_output(self, channel):
+        self.last_write.pop(channel, None)
         entry = self.outputs.pop(channel, None)
         if entry:
             # reset() discards buffered sound immediately; stop() may drain.
@@ -253,6 +293,7 @@ class _PlaybackOutput(QObject):
         for channel in tuple(self.outputs):
             self._stop_output(channel)
         self.output_errors.clear()
+        self.retries.clear()
 
     def _device(self):
         if self.device_id is None:
@@ -270,10 +311,30 @@ class _PlaybackOutput(QObject):
         fmt.setSampleRate(pcm.sample_rate)
         fmt.setChannelCount(pcm.channels)
         fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16 if pcm.bits == 16 else QAudioFormat.SampleFormat.UInt8)
-        if not device.isFormatSupported(fmt):
-            raise RuntimeError(f"Output does not support {pcm.sample_rate} Hz / {pcm.channels} ch / {pcm.bits} bit PCM")
+        # Windows shared-mode devices can advertise PCM rates that fail at start().
+        formats = [fmt] if device.isFormatSupported(fmt) else []
+        if hasattr(device, "preferredFormat"):
+            preferred = device.preferredFormat()
+            if preferred.isValid() and preferred not in formats:
+                if sys.platform == "win32":
+                    formats.insert(0, preferred)
+                else:
+                    formats.append(preferred)
+        failure = "Устройство не поддерживает формат аудио"
+        for target in formats:
+            try:
+                converter = None if target == fmt else PCMConverter(pcm, target)
+                self._open_device(device, channel, generation, target, converter)
+                self.last_output[channel] = dict(sample_rate=target.sampleRate(), channels=target.channelCount(),
+                                                 sample_format=target.sampleFormat().name, converted=converter is not None)
+                return
+            except (KeyError, ValueError, RuntimeError) as error:
+                failure = str(error)
+        raise RuntimeError(failure)
+
+    def _open_device(self, device, channel, generation, fmt, converter):
         sink = QAudioSink(device, fmt, self)
-        sink.setBufferSize(max(pcm.frame_bytes, pcm.bytes_per_second // 10))
+        sink.setBufferSize(fmt.bytesForDuration(100_000))
         sink.setVolume(0. if self.muted else self.volume)
         io = sink.start()
         if io is None or sink.error().name != "NoError":
@@ -282,7 +343,7 @@ class _PlaybackOutput(QObject):
             sink.deleteLater()
             raise RuntimeError(f"Audio output failed: {error}")
         self.outputs[channel] = {"generation": generation, "sink": sink, "io": io,
-                                 "pending": b"", "pending_at": 0.}
+                                 "converter": converter, "pending": b"", "pending_at": 0.}
 
     def _pump(self):
         if self.closed:
@@ -296,7 +357,7 @@ class _PlaybackOutput(QObject):
             if state not in ("READY", "PLAYING") or pcm is None:
                 continue
             previous_error = self.output_errors.get(channel)
-            if previous_error and previous_error[0] == generation:
+            if previous_error and previous_error[0] == generation and time.monotonic() < self.retries[channel]:
                 continue
             try:
                 if entry is None:
@@ -311,9 +372,12 @@ class _PlaybackOutput(QObject):
                     self._stop_output(channel)
                     continue
                 capacity = max(0, int(entry["sink"].bytesFree()))
-                if not entry["pending"]:
+                if not entry["pending"] and capacity:
                     quantum = max(pcm.frame_bytes, pcm.bytes_per_second // 50)
-                    entry["pending"] = self.buffer.read(channel, generation, min(capacity, quantum))
+                    converter = entry["converter"]
+                    limit = quantum if converter else min(capacity, quantum)
+                    block = self.buffer.read(channel, generation, limit)
+                    entry["pending"] = converter.convert(block) if block and converter else block
                     entry["pending_at"] = time.monotonic()
                 if entry["pending"] and capacity:
                     count = entry["io"].write(entry["pending"][:capacity])
@@ -321,9 +385,12 @@ class _PlaybackOutput(QObject):
                         raise RuntimeError("Audio device write failed")
                     entry["pending"] = entry["pending"][count:]
                     self.written_bytes[channel] += count
+                    if count:
+                        self.last_write[channel] = time.monotonic()
             except Exception as error:
                 self._stop_output(channel)
                 self.output_errors[channel] = (generation, str(error))
+                self.retries[channel] = time.monotonic() + 1
 
     def snapshot(self):
         states = {channel: entry["sink"].state().name for channel, entry in self.outputs.items()}
@@ -334,6 +401,8 @@ class _PlaybackOutput(QObject):
         for channel, name in LANES.items():
             error = self.output_errors.get(channel)
             lanes[name].update(written_bytes=self.written_bytes[channel],
+                               writing=channel in self.last_write and time.monotonic()-self.last_write[channel] < 1,
+                               output_format=self.last_output.get(channel),
                                output_state=states.get(channel, "STOPPED"),
                                output_error=error[1] if error else None)
         return {"lanes": lanes, "volume": self.volume, "muted": self.muted,
@@ -343,6 +412,7 @@ class _PlaybackOutput(QObject):
     def reset(self):
         self.buffer.reset(clear_statistics=True)
         self._restart_outputs()
+        self.last_output.clear()
         self.written_bytes = {channel: 0 for channel in LANES}
 
     def close(self):
@@ -448,6 +518,8 @@ class DesktopAudioPlayer(QObject):
         pcm = b"".join(struct.pack("<h", int(2600 * math.sin(2 * math.pi * 440 * i / rate)
                         * min(1., i / 240, (frames - i - 1) / 240))) for i in range(frames))
         self.submit(Packet(VR, VR_INIT, protobuf(f1=rate, f2=1, f3=16)))
+        # A cold WASAPI device can take longer to open than the whole test signal.
+        self._call(self._output._pump)
         self.submit(Packet(VR, VR_DATA, pcm))
 
     def reset(self):

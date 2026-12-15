@@ -78,12 +78,12 @@ app = BUNDLE(
     info_plist={
         "CFBundleDisplayName": "HSD HeadUnit Emulator",
         "CFBundleShortVersionString": metadata["version"].split("-")[0],
-        "CFBundleVersion": "14",
+        "CFBundleVersion": "15",
         "CarLifeVersion": metadata["version"],
         "LSMinimumSystemVersion": minimum_macos,
         "LSApplicationCategoryType": "public.app-category.developer-tools",
         "NSHighResolutionCapable": True,
         "NSHumanReadableCopyright": "HSD HeadUnit Emulator contributors; Apache-2.0",
-        "NSLocalNetworkUsageDescription": "Connect to a phone for CarLife, CarbitLink and Huawei HiCar projection on the selected network.",
+        "NSLocalNetworkUsageDescription": "Эмулятор использует локальную сеть для подключения к телефону, передачи изображения, звука и касаний.",
     },
 )

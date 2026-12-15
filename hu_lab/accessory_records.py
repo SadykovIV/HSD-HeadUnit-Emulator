@@ -24,3 +24,7 @@ class BulkRecords:
     async def write(self, header, body):
         async with self.write_lock:
             await asyncio.to_thread(self.stream.write_accessory_record, header, body)
+
+    async def write_frame(self, data):
+        async with self.write_lock:
+            await asyncio.to_thread(self.stream.write_accessory_frame, data)

@@ -14,7 +14,7 @@ import threading
 from functools import partial
 import uuid
 
-from .receiver import ACCESSORIES, MODES, ReceiverClient
+from .receiver import ACCESSORIES, FAMILIES, MODES, ReceiverClient
 from .client import HUClient
 from .cluster import DesktopClusterSession, MEDIA_INFO, MEDIA_PROGRESS_BAR, MODULE_STATUS, NAVI_NEXT_TURN_INFO, SUBSCRIBE_DONE
 from .honda_reference import HondaReferenceSession
@@ -233,15 +233,25 @@ class DesktopConfig:
     registration_file: str = ""
 
     prefix_length: int = 24
+    dpi: int = 160
+    unit_name: str = "HSD HeadUnit"
+    certificate: str = ""
+    pairing_code: str = ""
+    peer_ip: str | None = None
+    identity_dir: Path | None = None
 
     def validate(self):
-        family = self.profile if self.profile in ACCESSORIES or self.profile == "hicar" else "carlife"
+        family = self.profile if self.profile in FAMILIES else "carlife"
         if self.transport not in MODES[family] or self.transport == "demo":
             raise ValueError("Supported connections are native Wi-Fi, a TCP development stream, or USB")
         if type(self.aoa_start) is not bool or (self.aoa_start and self.transport != "usb"):
             raise ValueError("AOA start is an explicit USB-only option")
-        if self.profile not in ("v1", "v2", "honda-v2", *VERSIONS, *ACCESSORIES, "hicar"):
+        if self.profile not in ("v1", "v2", "honda-v2", *VERSIONS, *FAMILIES) or self.profile == "carlife":
             raise ValueError("Unknown CarLife protocol profile")
+        if type(self.dpi) is not int or not 80 <= self.dpi <= 640:
+            raise ValueError("Плотность экрана должна быть от 80 до 640 DPI")
+        if not self.unit_name.strip() or len(self.unit_name) > 48 or not self.unit_name.isprintable():
+            raise ValueError("Введите название ГУ длиной до 48 символов")
         if self.profile in VERSIONS and any(not isinstance(s, str) or len(s) > 128 or
                 (s and not s.isprintable()) for s in (self.oem_channel, self.cuid)):
             raise ValueError("Канал и CUID CarLife должны содержать до 128 печатных символов")
@@ -251,12 +261,22 @@ class DesktopConfig:
         if self.trace_mode not in ("sampled", "full"):
             raise ValueError("Unknown trace mode")
         profile_name(self.touch_profile)
-        if family != "carlife" and self.transport in ("wifi", "ncm"):
+        if family != "carlife" and self.transport in ("wifi", "ncm", "listen"):
             from ipaddress import IPv4Address
             addr = IPv4Address(self.host)
             if addr.is_multicast or addr.is_unspecified or not 1 <= self.prefix_length <= 32:
                 raise ValueError("Выберите локальный IPv4-адрес сетевого интерфейса")
-        if self.transport in ("tcp", "wifi", "ncm"):
+            if family == "carplay":
+                try:
+                    peer = IPv4Address(self.peer_ip or "")
+                    if peer.is_multicast or peer.is_unspecified:
+                        raise ValueError
+                except ValueError:
+                    raise ValueError("Укажите IPv4-адрес отправителя CarPlay на стенде") from None
+        if family == "aa":
+            from .aa_receiver import display
+            display(self)
+        if self.transport in ("tcp", "wifi", "ncm", "listen"):
             if not isinstance(self.host, str) or not self.host.strip() or any(c.isspace() for c in self.host):
                 raise ValueError("Enter a TCP hostname or IP address, without a URL scheme or spaces")
             if "://" in self.host or "/" in self.host or "\x00" in self.host:
@@ -401,10 +421,14 @@ def create_client(config, output_dir, audio_sink=None, on_decoded_frame=None, on
     """
     config.validate()
     usb = config.transport == "usb"
-    if config.profile in (*ACCESSORIES, "hicar"):
+    if config.profile in FAMILIES:
         factory = None
         if usb:
-            factory = (ExplicitAOATransportFactory(config.usb_identity, output_dir, strings=ACCESSORIES[config.profile],
+            strings = ACCESSORIES[config.profile]
+            if config.profile == "iccoa":
+                from .iccoa_receiver import accessory_serial
+                strings = (*strings[:-1], accessory_serial(config))
+            factory = (ExplicitAOATransportFactory(config.usb_identity, output_dir, strings=strings,
                         on_claim_wait=on_claim_wait, cancel=cancel) if config.aoa_start else
                        AccessoryTransportFactory(config.usb_identity, on_claim_wait=on_claim_wait, cancel=cancel))
         return ReceiverClient(config, output_dir, audio_sink, on_frame_available, on_decoded_frame, factory)

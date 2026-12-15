@@ -63,7 +63,11 @@ class TestDiscovery(unittest.TestCase):
             config = DesktopConfig(profile=name, transport="usb", aoa_start=True,
                                    usb_identity=USBIdentity(bus=1,ports=(2,),vid=0x04e8,pid=0x6860,address=3))
             c = create_client(config, Path("unused"))
-            self.assertEqual(c.usb_factory.strings, ACCESSORIES[name])
+            if name == "iccoa":
+                self.assertEqual(c.usb_factory.strings[:5], ACCESSORIES[name][:5])
+                self.assertRegex(c.usb_factory.strings[-1], r"^[0-9a-f]{12};00000000;HSD HeadUnit;.{8};1\.2;0000$")
+            else:
+                self.assertEqual(c.usb_factory.strings, ACCESSORIES[name])
             self.assertEqual(c.backend, name.upper()+"_USB")
 
 

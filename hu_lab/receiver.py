@@ -1,4 +1,4 @@
-"""Desktop session shared by the EasyConn, WeLink and HiCar receivers."""
+"""Shared lifetime, video, audio and input for desktop projection receivers."""
 import asyncio
 from collections import deque
 from contextlib import ExitStack
@@ -15,11 +15,16 @@ from .audio import MEDIA_INIT, MEDIA_DATA, TTS_INIT, TTS_DATA
 from .protocol import MEDIA, TTS, Packet, protobuf
 from .touch import DOWN, MOVE, UP, CANCEL, POINTER_DOWN, POINTER_UP, profile_name
 
-FAMILIES = {"carlife": "CarLife", "carbit": "CarbitLink", "welink": "WeLink", "hicar": "Huawei HiCar"}
+FAMILIES = {"carlife": "CarLife", "carbit": "CarbitLink", "welink": "WeLink", "hicar": "Huawei HiCar",
+            "aa": "Android Auto", "erya": "Car-Link / CarAuto", "iccoa": "ICCOA Carlink", "carplay": "CarPlay"}
 MODES = {"carlife": ("usb", "wifi", "tcp", "demo"), "carbit": ("wifi", "usb"),
-         "welink": ("usb",), "hicar": ("ncm",)}
+         "welink": ("usb",), "hicar": ("ncm",), "aa": ("listen", "tcp", "usb"),
+         "erya": ("wifi", "usb"), "iccoa": ("usb", "listen"), "carplay": ("listen",)}
 ACCESSORIES = {"carbit": ("Carbit", "CarbitDriverOversea", "CarbitLink", "1.0", "", "HSD"),
-               "welink": ("Mapbar,Inc", "WeLink", "WeLink", "1.0", "", "HSD")}
+               "welink": ("Mapbar, Inc", "WeLink", "WeLink", "1.0", "", "HSD"),
+               "aa": ("Android", "Android Auto", "HSD HeadUnit", "1.0", "", "HSD"),
+               "erya": ("eryanet, INC.", "eryaglobal", "CarAuto", "1.0", "", "HSD"),
+               "iccoa": ("ICCOA", "CarLink", "HSD HeadUnit", "1.0.0", "", "")}
 NAL = re.compile(rb"\x00\x00(?:\x00)?\x01")
 
 
@@ -48,6 +53,54 @@ class Listener:
         return self
 
 
+class ProjectionStream:
+    """Keep AOA transfer boundaries on USB and use a byte stream on TCP."""
+    def __init__(self, client, reader=None, writer=None):
+        from .accessory_records import BulkRecords
+        if client.sock:
+            bulk = BulkRecords(client.sock)
+            self.read = bulk.read
+            self.write = bulk.write_frame
+        else:
+            client.resources.callback(writer.close)
+            client.peer = writer.get_extra_info("peername")[0]
+            self.read = reader.readexactly
+            self.write = lambda data: send(writer, data)
+
+
+class Contacts:
+    """Reconstruct complete Android motion events from changed pointer slots."""
+    def __init__(self):
+        self.active = {}
+
+    def change(self, action, slot, x, y):
+        self.active[slot] = (x, y)
+        points = list(self.active.items())
+        index = list(self.active).index(slot)
+        if action == "up":
+            del self.active[slot]
+        code = {"down": 0, "up": 1, "move": 2}[action]
+        if len(points) > 1 and action != "move":
+            code += 5
+        return code, index if code in (5, 6) else 0, points
+
+
+class AACDecoder:
+    def __init__(self, client):
+        self.client = client
+        self.codec = av.CodecContext.create("aac", "r")
+        self.parameters = None
+
+    def receive(self, data):
+        for frame in self.codec.decode(av.Packet(data)):
+            fmt = (frame.sample_rate, len(frame.layout.channels))
+            if self.parameters != fmt:
+                self.resampler = av.AudioResampler(format="s16", layout=frame.layout.name, rate=frame.sample_rate)
+                self.parameters = fmt
+            for pcm in self.resampler.resample(frame):
+                self.client.pcm(bytes(pcm.planes[0])[:pcm.samples * fmt[1] * 2], *fmt)
+
+
 class ReceiverClient:
     def __init__(self, config, directory, audio_sink, on_frame_available, on_decoded_frame, usb_factory=None):
         self.config = config
@@ -56,7 +109,7 @@ class ReceiverClient:
         self.backend = config.profile.upper() + "_" + config.transport.upper()
         self.session = SimpleNamespace(state="CONNECTING", width=config.width, height=config.height, fps=config.fps,
             requested=dict(width=config.width, height=config.height, fps=config.fps), accepted=None)
-        dual = config.profile != "hicar" and profile_name(config.touch_profile) != "LEGACY_SINGLE"
+        dual = config.profile not in ("hicar", "carplay") and profile_name(config.touch_profile) != "LEGACY_SINGLE"
         self.touch_profile = "LEGACY_DUAL" if dual else "LEGACY_SINGLE"
         self.usb_factory, self.sock = usb_factory, None
         self.audio_sink, self.on_frame_available, self.on_decoded_frame = audio_sink, on_frame_available, on_decoded_frame
@@ -78,7 +131,7 @@ class ReceiverClient:
         self.state_since = time.monotonic()
         self.peer = None
         self.hard_keys = {"home", "back"} if config.profile == "hicar" else set()
-        if config.profile == "welink":
+        if config.profile in ("welink", "aa", "iccoa"):
             self.hard_keys = {"home", "back", "previous", "next", "play", "stop"}
 
     def start(self):
@@ -114,7 +167,7 @@ class ReceiverClient:
             self.halt.set()
 
     async def _run(self):
-        from . import carbit_receiver, welink_receiver
+        from . import aa_receiver, carbit_receiver, carplay_receiver, erya_receiver, iccoa_receiver, welink_receiver
         from .hicar import receiver as hicar_receiver
         self.loop = asyncio.get_running_loop()
         self.task = asyncio.current_task()
@@ -123,8 +176,9 @@ class ReceiverClient:
         with ExitStack() as stack:
             self.resources = stack
             sender = asyncio.create_task(self._send_inputs())
-            receiver = asyncio.create_task({"carbit": carbit_receiver.run, "welink": welink_receiver.run,
-                                             "hicar": hicar_receiver.run}[self.config.profile](self))
+            receivers = {"carbit": carbit_receiver, "welink": welink_receiver, "hicar": hicar_receiver,
+                         "aa": aa_receiver, "iccoa": iccoa_receiver, "erya": erya_receiver, "carplay": carplay_receiver}
+            receiver = asyncio.create_task(receivers[self.config.profile].run(self))
             watchdog = asyncio.create_task(self._watch_video())
             tasks = (sender, receiver, watchdog)
             try:

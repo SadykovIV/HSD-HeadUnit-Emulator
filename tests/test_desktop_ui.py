@@ -52,6 +52,60 @@ class ActivityBackend:
 
 @unittest.skipIf(desktop is None, "PySide6 and PyAV desktop extras are required")
 class DesktopWindowTests(unittest.TestCase):
+    def test_head_unit_profiles_restore_transport_geometry_and_density(self):
+        w = self.window
+        w.family.setCurrentIndex(w.family.findData("aa"))
+        w.listen_port.setValue(5289)
+        w.dpi.setValue(250)
+        w.width.setValue(1920)
+        w.unit_name.setText("Моя Honda")
+        with patch.object(desktop.QInputDialog, "getText", return_value=("Дом",True)):
+            w.save_unit()
+        w.family.setCurrentIndex(w.family.findData("welink"))
+        w.dpi.setValue(120)
+        w.width.setValue(800)
+        w.volume.setValue(12)
+        self.assertIsNone(w.unit_list.currentData())
+        w.select_unit(w.unit_list.findData("Дом"))
+        self.assertEqual((w.family.currentData(), w.transport.currentData()), ("aa","listen"))
+        self.assertEqual((w.dpi.value(), w.width.value(), w.listen_port.value()), (250,1920,5289))
+        self.assertEqual(w.volume.value(), 12)
+        w.save_settings()
+        w.units.clear()
+        w.load_settings()
+        self.assertEqual(w.unit_list.currentData(), "Дом")
+        with patch.object(desktop.QMessageBox, "question", return_value=desktop.QMessageBox.Yes):
+            w.delete_unit()
+        self.assertFalse(w.units)
+
+    def test_all_hsd_protocols_have_clear_endpoint_selection(self):
+        w = self.window
+        self.assertEqual(set(desktop.FAMILIES), {"carbit","aa","carlife","hicar","iccoa","welink","erya","carplay"})
+        for protocol, modes in desktop.MODES.items():
+            w.family.setCurrentIndex(w.family.findData(protocol))
+            for mode in modes:
+                w.transport.setCurrentIndex(w.transport.findData(mode))
+                self.assertEqual(w.transport.currentData(), mode)
+                self.assertTrue(w.wifi_hint.text())
+                self.assertEqual(not w.local_group.isHidden(), protocol != "carlife" and mode in ("ncm","listen","wifi"))
+                self.assertEqual(not w.tcp_group.isHidden(), mode == "tcp")
+                if mode == "tcp" and protocol == "aa":
+                    w.host.setText("192.0.2.3")
+                    config = w.configuration()
+                    self.assertEqual((config.host,config.port), ("192.0.2.3",5277))
+                if mode == "listen" and protocol == "aa":
+                    self.assertEqual(w.listen_port.value(), 5288)
+
+    def test_quick_demo_returns_to_active_hu_when_disconnected(self):
+        w = self.window
+        w.family.setCurrentIndex(w.family.findData("iccoa"))
+        w.dpi.setValue(208)
+        w.preview_demo()
+        self.wait_for(lambda: w.video.image is not None)
+        w.disconnect_session()
+        self.wait_for(lambda: not w.busy and w.client is None)
+        self.assertEqual((w.family.currentData(),w.dpi.value()), ("iccoa",208))
+
     def test_authenticated_profile_and_oem_preferences_survive_restart(self):
         window = self.window
         window.transport.setCurrentIndex(window.transport.findData('tcp'))
@@ -487,8 +541,8 @@ class DesktopWindowTests(unittest.TestCase):
         self.assertTrue(window.video.isVisible())
         self.assertFalse(window.inspector.isVisible())
         self.assertEqual([window.tabs.tabText(i) for i in range(window.tabs.count())],
-                         ["Экран", "Приборка и HUD", "Видео", "Ввод", "Звук", "Диагностика"])
-        for title, control in (("Приборка и HUD", window.cluster), ("Видео", window.width),
+                         ["Экран", "Приборка и HUD", "Параметры ГУ", "Ввод", "Звук", "Диагностика"])
+        for title, control in (("Приборка и HUD", window.cluster), ("Параметры ГУ", window.width),
                                ("Звук", window.volume)):
             self.select_tab(title)
             self.assertTrue(window.header.isVisible())
@@ -728,7 +782,7 @@ class DesktopWindowTests(unittest.TestCase):
         QTest.mouseClick(window.pause_button, Qt.LeftButton)
         self.wait_for(lambda: first.session.state == "STREAMING" and first.decoded_frames >= before + 3)
 
-        self.select_tab("Видео")
+        self.select_tab("Параметры ГУ")
         generation, before = first.decoder_generation, first.decoded_frames
         QTest.mouseClick(window.reset_button, Qt.LeftButton)
         self.wait_for(lambda: any(message == VIDEO_RESET for message, _ in peer.commands)

@@ -161,7 +161,7 @@ class DesktopKeyboardWindowTests(unittest.TestCase):
         self.assertEqual(keyboard.texts, [])
         self.assertEqual(keyboard.keys, [])
         self.assertIn('Local editor only', self.window.text_input.toPlainText())
-        self.tab('Видео')
+        self.tab('Параметры ГУ')
         self.window.width.setFocus()
         QTest.keyClick(self.window.width, Qt.Key_Up)
         self.assertEqual(keyboard.texts, [])
@@ -305,7 +305,7 @@ class DesktopKeyboardWindowTests(unittest.TestCase):
         self.assertEqual(observers['Завершить'].call_count, expected_quit)
         self.assertEqual(keyboard.keys, [(0x07, 1), (0x16, 1)])
         # The interception belongs only to the focused projected screen.
-        self.tab('Видео')
+        self.tab('Параметры ГУ')
         self.window.width.setFocus()
         QTest.keyClick(self.window.width, Qt.Key_D, Qt.ControlModifier)
         QTest.keyClick(self.window.width, Qt.Key_S, Qt.ControlModifier)

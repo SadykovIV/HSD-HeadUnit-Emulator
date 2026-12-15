@@ -4,7 +4,7 @@ USB-драйверы для HSD HeadUnit Emulator
 Если изображение появилось, настройка завершена. Для подключения по Wi-Fi
 достаточно общей сети.
 
-CarLife, CarbitLink и WeLink A1 по USB — WinUSB
+Для CarLife, Android Auto, CarbitLink, WeLink A1, CarAuto и ICCOA по USB нужен WinUSB
 
 1. Дождитесь перехода телефона в режим аксессуара Android (AOA). В Windows
    откройте «Диспетчер устройств» → свойства нужного устройства → «Сведения»

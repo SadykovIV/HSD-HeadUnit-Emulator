@@ -299,12 +299,21 @@ class USBStream:
         """Write a WeLink or EasyConn record, preserving Android's two bulk reads."""
         if len(header) not in (8, 24) or len(body) > 2 * 1024 * 1024:
             raise ValueError("Invalid accessory record length")
+        self._write_parts((header, body))
+
+    def write_accessory_frame(self, data):
+        """LinkCore and AAP read an entire frame in one Android transfer."""
+        if not 4 <= len(data) <= 16384:
+            raise ValueError("Invalid accessory frame length")
+        self._write_parts((data,))
+
+    def _write_parts(self, parts):
         with self.send_lock:
             if self.closed or self.write_failed:
                 raise OSError("Accessory stream closed")
             deadline = time.monotonic() + 3
             try:
-                for part in (header, body):
+                for part in parts:
                     if part:
                         remaining = deadline - time.monotonic()
                         if remaining <= 0 or self.handle.write(part, remaining) != len(part):
@@ -451,7 +460,10 @@ class NativeUSBTransportFactory:
                         raise RecoveryBlocked("No repeat AOA START; new normal-state transition needs a new reviewed transaction")
                     self._record_start_intent()
                     self.start_requested = True  # Unknown outcome must never replay START automatically.
-                    self.event("aoa_start_requested", strings=self.strings, requests=[51, 52, 52, 52, 52, 52, 52, 53])
+                    public_strings = self.strings
+                    if self.strings[0] == "ICCOA":
+                        public_strings = (*self.strings[:-1], "[hidden]")
+                    self.event("aoa_start_requested", strings=public_strings, requests=[51, 52, 52, 52, 52, 52, 52, 53])
                 # The result of a failed control transfer (especially START)
                 # can be unknown. Never label it complete or repeat the switch.
                 with acquisition_stage("aoa_control", self.identity, attempted_identity=selected_identity,

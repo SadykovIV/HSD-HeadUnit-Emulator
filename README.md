@@ -1,8 +1,10 @@
 # HSD HeadUnit Emulator
 
-**Stable release 0.6.0 · 24 November 2026** · [Русский](README.ru.md) · [Downloads](https://github.com/SadykovIV/CarLife-HeadUnit-Emulator/releases/tag/v0.6.0) · [Changelog](CHANGELOG.md)
+**Stable release 0.7.0 · 15 December 2026** · [Русский](README.ru.md) · [Downloads](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/tag/v0.7.0) · [Changelog](CHANGELOG.md)
 
-A desktop head unit for CarLife, CarbitLink, WeLink A1 and Huawei HiCar. Select the protocol and transport at the top of the window to display phone video, send touch input and play audio on supported transports. [Connection guide and capabilities](docs/PROJECTION_RECEIVERS.md)
+Use your computer as a head unit to set up HSD at home. Connect a phone over USB or a local network to try the display, controls and audio. Choose CarLife, Android Auto, CarbitLink, WeLink A1, Huawei HiCar, Car-Link (CarAuto) or ICCOA Carlink. The CarPlay test receiver handles AirPlay after an iAP2 accessory starts the session. [Connections and limitations](docs/PROJECTION_RECEIVERS.md)
+
+Open **Настроить ГУ** to choose a resolution, frame rate and touch mode. Android Auto and ICCOA also support DPI settings. Select **Сохранить ГУ…** to save a preset and switch between presets in **Моё ГУ**.
 
 The Windows ZIP includes the offline WinUSB installation kit and Zadig 2.9. Select **Драйверы USB** to open the setup for your transport. Huawei HiCar uses a CDC-NCM network adapter.
 
@@ -14,18 +16,18 @@ For **Wizcar A2** over USB, unplug and reconnect the adapter after ending a sess
 
 ## Download and run
 
-Choose the **0.6.0** ZIP for your computer. Python, Qt and the other runtime libraries are included.
+Choose the **0.7.0** ZIP for your computer. Python, Qt and the other runtime libraries are included.
 
 | Download | Requirements and launch |
 | --- | --- |
-| [macOS arm64 ZIP](https://github.com/SadykovIV/CarLife-HeadUnit-Emulator/releases/download/v0.6.0/HSD-HeadUnit-Emulator-0.6.0-macOS-arm64.zip) | Apple Silicon, **macOS 26+**. Extract and open `HSD HeadUnit Emulator.app`. |
-| [Windows x64 ZIP](https://github.com/SadykovIV/CarLife-HeadUnit-Emulator/releases/download/v0.6.0/HSD-HeadUnit-Emulator-0.6.0-Windows-x64.zip) | Extract the **whole folder** and run `HSDHeadUnitEmulator.exe` as a normal user. Keep it next to `runtime`. |
+| [macOS arm64 ZIP](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/download/v0.7.0/HSD-HeadUnit-Emulator-0.7.0-macOS-arm64.zip) | Apple Silicon, **macOS 26+**. Extract and open `HSD HeadUnit Emulator.app`. |
+| [Windows x64 ZIP](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/download/v0.7.0/HSD-HeadUnit-Emulator-0.7.0-Windows-x64.zip) | Extract the **whole folder** and run `HSDHeadUnitEmulator.exe` as a normal user. Keep it next to `runtime`. |
 
 The macOS app has an ad hoc signature and is not notarized. The Windows app and its driver helper are not Authenticode signed.
 
-[SHA256 checksums](https://github.com/SadykovIV/CarLife-HeadUnit-Emulator/releases/download/v0.6.0/SHA256SUMS) · [Source ZIP](https://github.com/SadykovIV/CarLife-HeadUnit-Emulator/archive/refs/tags/v0.6.0.zip)
+[SHA256 checksums](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/download/v0.7.0/SHA256SUMS) · [Source ZIP](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/archive/refs/tags/v0.7.0.zip)
 
-Select **«Демо»** (Demo) in the top connection bar to try the application without a device. The demo generates local H.264 video and PCM audio; it does not establish hardware compatibility. You can also launch it with `--demo`:
+Choose **Демо без телефона** to try the display and controls. Select **Звук → Проверить динамики** to check your speakers. You can also launch the CarLife demo from the command line.
 
 ```sh
 open "HSD HeadUnit Emulator.app" --args --demo
@@ -41,7 +43,7 @@ open "HSD HeadUnit Emulator.app" --args --demo
 
 Open **«Приборка и HUD»** to keep the phone projection on the left and see the next maneuver, distance, track and artist on the right. To try it without a phone or car, click **«Запустить демо приборки»**. With a phone connected, start a route or play music on it: navigation and music are negotiated independently and shown when the phone sends them. A received PNG provides the turn arrow; otherwise the panel uses the maneuver code.
 
-The default is **CarLife v2 · Honda**. Under **Приборка и HUD → Протокол CarLife**, versions 2.1, 3.0, 3.1, 4.0 and 4.1 support authentication and negotiated encryption. [Configuration and compatibility (Russian)](docs/CARLIFE_AUTH.md)
+The default is **CarLife v2 · Honda**. Under **Параметры ГУ → Протокол CarLife**, versions 2.1, 3.0, 3.1, 4.0 and 4.1 support authentication and negotiated encryption. [Configuration and compatibility (Russian)](docs/CARLIFE_AUTH.md)
 
 ### Reconnecting over USB
 
@@ -54,7 +56,7 @@ On macOS, the emulator also shows the name of an application holding the CarLife
 Select **USB**, your phone and **«Подключить»** (Connect). If the picker says **«требуется AOA»**, the app requests accessory mode; the USB ID may change. Normal connection does not install a driver. The bundled `libusb-1.0.dll` is an application library. Windows' default Android/Samsung driver may support MTP or ADB without exposing the CarLife function.
 
 - **`18d1:2d00`** is an accessory without ADB. Use Connect; the driver wizard does not configure this ID. Android USB debugging is not required for CarLife.
-- **`18d1:2d01`** has separate CarLife and ADB functions. Leave a working connection alone. Otherwise end the active session and use **«Приборка и HUD» → «Настроить WinUSB…»**. Check the physical port and **`USB\VID_18D1&PID_2D01&MI_00`**. **«Зарегистрировать»** registers an access path for an existing WinUSB binding; **«Назначить WinUSB»** may replace the driver on that interface only. Only the helper requests elevation after confirmation. Click Connect manually when the setup check passes.
+- **`18d1:2d01`** has separate CarLife and ADB functions. Leave a working connection alone. Otherwise end the active session and use **«Драйверы USB» → «Настроить WinUSB…»**. Check the physical port and **`USB\VID_18D1&PID_2D01&MI_00`**. **«Зарегистрировать»** registers an access path for an existing WinUSB binding; **«Назначить WinUSB»** may replace the driver on that interface only. Only the helper requests elevation after confirmation. Click Connect manually when the setup check passes.
 
 For manual installation open **Драйверы USB → Папка Drivers**. For 18D1:2D01 select **Interface 0 / MI_00** in Zadig. The included guide also covers the single-function 18D1:2D00 accessory. [Windows driver guide (Russian)](windows/DRIVERS.ru.txt)
 
@@ -68,7 +70,7 @@ For manual installation open **Драйверы USB → Папка Drivers**. Fo
 - Optional USB AOA 2.0 HID keyboard, text submission and host-to-device clipboard paste. Navigation and media commands are also available.
 - Dark, light and system themes, selected at the bottom right; session logs, counters and report export. Video pixels retain their original colors.
 
-The connection controls stay at the top. Tabs provide **Экран** (Screen), **Приборка и HUD** (Instrument cluster and HUD), **Видео** (Video), **Ввод** (Input), **Звук** (Audio) and **Диагностика** (Diagnostics).
+The **Звук** tab shows whether audio packets are arriving and whether the app is sending a signal to the selected output. In CarbitLink mode, HSD plays audio over Bluetooth or through the phone speaker.
 
 ### Wireless connection
 

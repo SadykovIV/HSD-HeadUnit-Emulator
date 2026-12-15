@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/tag/v0.7.0) · 15 December 2026
+
+- Connect Android Auto and Car-Link (CarAuto) over USB or a local network. ICCOA Carlink supports USB and a preconfigured TCP connection. The CarPlay test receiver handles AirPlay after an iAP2 accessory starts the session.
+- Save head unit presets for different displays. Preview the aspect ratio and set the resolution, frame rate and touch mode. Android Auto and ICCOA also accept DPI.
+- Try the controls without a phone and see connection instructions for the selected protocol. CarLife version settings are now under **Параметры ГУ**.
+- Convert music and navigation audio to the format supported by the selected output, including Windows devices that use 48 kHz stereo float. Test the speakers and check incoming and outgoing audio separately.
+
 ## 0.6.0 · 24 November 2026
 
 - The app is now **HSD HeadUnit Emulator** on macOS and Windows. Existing settings and reports open from their original location.
@@ -11,7 +18,7 @@
 - Report multitouch capability, synchronize the phone's day/night mode and connect the optional seventh Wi-Fi channel when available.
 - Preserve the phone's final authorization message when another Wi-Fi channel closes at the same time.
 
-## [0.5.1](https://github.com/SadykovIV/CarLife-HeadUnit-Emulator/releases/tag/v0.5.1) — 2026-11-13, updated 2026-11-14
+## [0.5.1](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/tag/v0.5.1) — 2026-11-13, updated 2026-11-14
 
 - Connect to a compatible phone over Wi-Fi. Put both devices on the same network or use the phone hotspot, then discover the phone or enter its IP address.
 - Move, zoom and rotate maps with independent contacts on a Mac trackpad or a touchscreen. Legacy dual supports two fingers. Compatible devices can use up to four with Action3.
@@ -20,21 +27,21 @@
 - Reconnect to a phone already in CarLife accessory mode when its USB address changes. The emulator verifies the previously selected phone by port and serial number before claiming it.
 - Wait up to a minute for another emulator window to release the selected USB port. On macOS, show the application holding the CarLife interface when the system identifies it, and continue once the interface is free. If the phone is still in an Android Auto session, the connection message explains how to switch back to CarLife.
 
-## [0.4.1](https://github.com/SadykovIV/CarLife-HeadUnit-Emulator/releases/tag/v0.4.1) — 2026-11-06
+## [0.4.1](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/tag/v0.4.1) — 2026-11-06
 
 - Fix USB connection to Wizcar A2, which could enter accessory mode but fail protocol negotiation. Send the 8-byte channel header and message body in separate USB transfers, matching Baidu HU framing, while preserving the write deadline and protection against replay after a failed write.
 - Verify connection and 1280×720 video at approximately 30 fps on a physical Wizcar A2 connected to macOS. Windows uses the same transport fix; physical Windows USB operation was not validated.
 - **Known limitation:** reconnecting Wizcar A2 after ending a session still requires unplugging and reconnecting the adapter, then refreshing the USB list. Reconnection without a physical unplug is not fixed in this release.
 
-See the [release manifest](https://github.com/SadykovIV/CarLife-HeadUnit-Emulator/releases/download/v0.4.1/RELEASE.json) for the validation record.
+See the [release manifest](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/download/v0.4.1/RELEASE.json) for the validation record.
 
-## [0.4.0](https://github.com/SadykovIV/CarLife-HeadUnit-Emulator/releases/tag/v0.4.0) — 2026-11-03
+## [0.4.0](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/tag/v0.4.0) — 2026-11-03
 
 - Keep the phone projection visible while **«Приборка и HUD»** shows the turn arrow, distance and current track alongside it. The same panel offers a local instrument demo and access to Windows driver setup.
 - Use CarLife v2 · Honda for every desktop USB, TCP and demo connection. There is no protocol selector; older v1 preferences cannot switch a session back to v1.
 - On Windows, guide users through setup of the separate CarLife **MI_00** only when it is needed. A working installation and the separate ADB function are left alone.
 
-## [0.3.2-rc.3](https://github.com/SadykovIV/CarLife-HeadUnit-Emulator/releases/tag/v0.3.2-rc.3) — 2026-11-02 (prerelease)
+## [0.3.2-rc.3](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/tag/v0.3.2-rc.3) — 2026-11-02 (prerelease)
 
 - Add an instrument cluster showing the next maneuver, distance, track and artist from CarLife subscriptions. A local driving demo exercises the same messages without a phone or car.
 - Verify the actual Windows accessory interface and bulk endpoints before exchanging data. Offer a confirmed setup helper for an eligible `18d1:2d01` CarLife `MI_00`; leave working bindings and the separate ADB interface alone.

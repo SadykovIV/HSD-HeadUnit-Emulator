@@ -329,7 +329,7 @@ class DesktopInputWindowTests(unittest.TestCase):
         client, peer = self.start_demo()
         surface = self.window.video
         self.alt_down()
-        self.select_tab("Видео")
+        self.select_tab('Параметры ГУ')
         self.assertFalse(surface.touch_input.active)
         self.assertFalse(client.pending_touch)
         self.select_tab("Экран")
