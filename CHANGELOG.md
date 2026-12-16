@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/tag/v0.7.1) · 16 December 2026
+
+- The USB list shows recognized phones and Android accessories by default. A single phone is preselected. Use **«Все USB»** to choose any device by name, USB ID and port. Unplugging a phone leaves other devices unselected.
+- Android Auto now tells the phone when the head unit ends the session. Reconnecting over USB can reuse accessory mode even if packets from the previous session remain in the buffer.
+- Switching protocols preserves the port for each connection mode. Closing the demo restores the previous profile. Scrolling past an inactive field no longer changes its value.
+- Improved the layout on smaller displays, keyboard focus and the readability of controls in both themes. Audio conversion loads before playback starts to keep short sounds from expiring during setup.
+
 ## [0.7.0](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/tag/v0.7.0) · 15 December 2026
 
 - Connect Android Auto and Car-Link (CarAuto) over USB or a local network. ICCOA Carlink supports USB and a preconfigured TCP connection. The CarPlay test receiver handles AirPlay after an iAP2 accessory starts the session.

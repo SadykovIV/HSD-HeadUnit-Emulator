@@ -206,6 +206,8 @@ class PCMPlaybackBuffer:
 try:
     from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
     from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
+    # Loading FFmpeg DLLs from the first audio callback can outlast the entire PCM queue.
+    from av import AudioFrame, AudioResampler
 except ImportError:
     QObject, QTimer = object, None
     Signal = lambda *_: None
@@ -215,19 +217,17 @@ except ImportError:
 class PCMConverter:
     """Keep one resampler per stream so packet boundaries do not reset its filter."""
     def __init__(self, source, target):
-        import av
-        self.av = av
         self.source = source
         self.target = target
         layouts = {1: "mono", 2: "stereo", 4: "quad", 6: "5.1", 8: "7.1"}
         formats = {"Int16": "s16", "Int32": "s32", "Float": "flt", "UInt8": "u8"}
-        self.resampler = av.AudioResampler(format=formats[target.sampleFormat().name],
-                                           layout=layouts[target.channelCount()], rate=target.sampleRate())
+        self.resampler = AudioResampler(format=formats[target.sampleFormat().name],
+                                        layout=layouts[target.channelCount()], rate=target.sampleRate())
 
     def convert(self, data):
-        frame = self.av.AudioFrame(format="s16" if self.source.bits == 16 else "u8",
-                                   layout="stereo" if self.source.channels == 2 else "mono",
-                                   samples=len(data) // self.source.frame_bytes)
+        frame = AudioFrame(format="s16" if self.source.bits == 16 else "u8",
+                           layout="stereo" if self.source.channels == 2 else "mono",
+                           samples=len(data) // self.source.frame_bytes)
         frame.sample_rate = self.source.sample_rate
         frame.planes[0].update(data)
         return b"".join(bytes(block.planes[0])[:block.samples * self.target.bytesPerFrame()]
@@ -261,7 +261,11 @@ class _PlaybackOutput(QObject):
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.setInterval(10)
         self.timer.timeout.connect(self._pump)
-        self.timer.start()
+
+    def activate(self):
+        if not self.closed and not self.timer.isActive():
+            self.timer.start()
+            self._pump()
 
     def set_output_device(self, device_id=None):
         if isinstance(device_id, bytes):
@@ -410,6 +414,7 @@ class _PlaybackOutput(QObject):
                 "backend": "Qt QAudioSink", "closed": self.closed}
 
     def reset(self):
+        self.timer.stop()
         self.buffer.reset(clear_statistics=True)
         self._restart_outputs()
         self.last_output.clear()
@@ -445,12 +450,12 @@ class DesktopAudioPlayer(QObject):
 
     def __init__(self, parent=None):
         if QTimer is None:
-            raise RuntimeError("PySide6 QtMultimedia is required for desktop audio")
+            raise RuntimeError("PySide6 QtMultimedia and PyAV are required for desktop audio")
         super().__init__(parent)
         self.buffer = PCMPlaybackBuffer()
         self._final_snapshot = None
         self._thread = QThread(self)
-        self._thread.setObjectName("CarLife audio")
+        self._thread.setObjectName("HSD audio")
         self._output = _PlaybackOutput(self.buffer)
         self._output.moveToThread(self._thread)
         self._dispatch.connect(self._output.execute, Qt.ConnectionType.QueuedConnection)
@@ -471,9 +476,7 @@ class DesktopAudioPlayer(QObject):
     def muted(self):
         return self.snapshot()["muted"]
 
-    def _call(self, function, *args):
-        # Controls, snapshots and resets are synchronous for UI callers. The PCM
-        # reader only submits to the bounded buffer and never waits for a Qt call.
+    def _post(self, function, *args):
         done = Future()
 
         def run():
@@ -483,10 +486,16 @@ class DesktopAudioPlayer(QObject):
                 done.set_exception(error)
 
         self._dispatch.emit(run)
-        return done.result()
+        return done
+
+    def _call(self, function, *args):
+        return self._post(function, *args).result()
 
     def submit(self, packet):
-        return self.buffer.submit(packet)
+        accepted = self.buffer.submit(packet)
+        if accepted and packet.message == _IDS[packet.channel][0] and not self.buffer.closed:
+            self._dispatch.emit(self._output.activate)
+        return accepted
 
     @staticmethod
     def available_outputs():
@@ -511,6 +520,12 @@ class DesktopAudioPlayer(QObject):
         if self._final_snapshot is not None:
             return self._final_snapshot
         return self._call(self._output.snapshot)
+
+    def request_snapshot(self):
+        """Return immediately even when the audio thread is opening a device."""
+        if self.closed:
+            return None
+        return self._post(self._output.snapshot)
 
     def test_tone(self):
         """Explicit local 150 ms, quiet 440 Hz speaker test on the VR lane."""

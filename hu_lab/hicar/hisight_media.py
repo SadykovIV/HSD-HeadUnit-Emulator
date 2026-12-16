@@ -1,5 +1,4 @@
 """Bounded TCP/RTP/PES receive path for HiSight's non-VTP transport."""
-import time
 from .cipher import Cipher
 from .nearby_wire import ProtocolError
 

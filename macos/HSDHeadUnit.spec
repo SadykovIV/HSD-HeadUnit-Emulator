@@ -78,7 +78,7 @@ app = BUNDLE(
     info_plist={
         "CFBundleDisplayName": "HSD HeadUnit Emulator",
         "CFBundleShortVersionString": metadata["version"].split("-")[0],
-        "CFBundleVersion": "15",
+        "CFBundleVersion": "17",
         "CarLifeVersion": metadata["version"],
         "LSMinimumSystemVersion": minimum_macos,
         "LSApplicationCategoryType": "public.app-category.developer-tools",

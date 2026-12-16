@@ -19,10 +19,14 @@ import time
 import traceback
 import uuid
 
-from .protocol import *
+from .protocol import (
+    BACK_KEY, CMD, HARD_KEY, HOME_KEY, MAX_INNER, MD_INFO, MEDIA, MEDIACODEC_AU_MARKER,
+    NATIVE_MEDIACODEC_AU_MARKER, PAUSE_MEDIA, TOUCH, TTS, VIDEO, VIDEO_DATA, VIDEO_HEARTBEAT, VR,
+    FrameParser, HUSession, Packet, ProtocolError, protobuf,
+)
 from .audio import AudioReceiver
 from .touch import TouchFrame, Pointer, TouchTracker, encode_touch, profile_name, two_pointer_gesture, CANCEL
-from .geometry import ViewportTransform, SourceDisplayTransform, Rect
+from .geometry import SourceDisplayTransform
 
 
 @dataclass(frozen=True)
@@ -546,7 +550,7 @@ class HUClient:
             self.commands.put_nowait(packet)
             self.command_high_water_items = max(self.command_high_water_items, self.commands.qsize())
         except queue.Full:
-            raise ProtocolError("command queue full")
+            raise ProtocolError("command queue full") from None
 
     def _record_wire(self, direction, packet, wire=None):
         self.trace.wire(direction, wire if wire is not None else packet.encode())
@@ -600,7 +604,7 @@ class HUClient:
                         self.cancel_touch("idle_timeout")
                     # Static display can legitimately yield no new frames.
                     if self.session.state in ("WAIT_VERSION", "WAIT_INIT") and time.monotonic() - last_received > self.timeout:
-                        raise ProtocolError("handshake timeout")
+                        raise ProtocolError("handshake timeout") from None
                     continue
                 if not data:
                     parser.eof()

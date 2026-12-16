@@ -52,6 +52,155 @@ class ActivityBackend:
 
 @unittest.skipIf(desktop is None, "PySide6 and PyAV desktop extras are required")
 class DesktopWindowTests(unittest.TestCase):
+    def test_phone_picker_filter_preserves_selection_and_allows_unknown_devices(self):
+        from tests.test_desktop_models import device
+        w = self.window
+        w.transport.setCurrentIndex(w.transport.findData('usb'))
+        phone = device(0x04e8, 0x6860, 3, 'SAMSUNG_Android')
+        other = device(0x1915, 0x003b, 1, 'USB Receiver')
+        self.discover.return_value = [other, phone]
+        w.scan_button.click()
+        self.wait_for(lambda: not w.busy)
+        scans = self.discover.call_count
+        self.assertEqual(w.usb_devices.count(), 1)
+        self.assertEqual(w.usb_devices.currentData(), phone['identity'])
+        self.assertIn('Samsung', w.usb_devices.currentText())
+        w.usb_filter.click()
+        self.assertEqual(w.usb_devices.count(), 2)
+        self.assertEqual(w.usb_devices.currentData(), phone['identity'])
+        self.assertIn('1915:003b', w.usb_devices.itemText(0))
+        w.usb_devices.showPopup()
+        self.app.processEvents()
+        view = w.usb_devices.view()
+        rect = view.visualRect(view.model().index(0, 0))
+        self.assertGreaterEqual(rect.height(), 25)
+        QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=rect.center())
+        self.assertEqual(w.configuration().usb_identity.vid, 0x1915)
+        w.usb_filter.click()
+        self.assertIsNone(w.usb_devices.currentData())
+        with self.assertRaises(ValueError):
+            w.configuration()
+        w.usb_filter.click()
+        self.assertEqual(w.usb_devices.currentData(), other['identity'])
+        self.assertEqual(self.discover.call_count, scans)
+        self.assertFalse(w.client)
+
+    def test_two_phones_require_a_selection_even_if_one_is_in_aoa(self):
+        from tests.test_desktop_models import device
+        w = self.window
+        w.transport.setCurrentIndex(w.transport.findData('usb'))
+        self.discover.return_value = [device(0x04e8, 0x6860, 1), device(0x18d1, 0x2d01, 2)]
+        w.scan_button.click()
+        self.wait_for(lambda: not w.busy)
+        self.assertEqual(w.usb_devices.count(), 2)
+        self.assertEqual(w.usb_devices.currentIndex(), -1)
+        self.assertIn('Выберите телефон', w.wifi_hint.text())
+        w.usb_devices.setFocus()
+        QTest.keyClick(w.usb_devices, Qt.Key_Down)
+        self.assertEqual(w.configuration().usb_identity.vid, 0x04e8)
+
+    def test_menu_actions_track_session_and_can_switch_every_tab(self):
+        w = self.window
+        self.assertTrue(w.demo_action.isEnabled())
+        self.assertFalse(w.snapshot_action.isEnabled())
+        self.assertFalse(w.disconnect_action.isEnabled())
+        actions = w.menuBar().actions()[1].menu().actions()
+        for index in reversed(range(w.tabs.count())):
+            actions[index].trigger()
+            self.assertEqual(w.tabs.currentIndex(), index)
+        w.connect_action.trigger()
+        self.wait_for(lambda: w.snapshot_action.isEnabled())
+        self.assertFalse(w.connect_action.isEnabled())
+        self.assertTrue(w.disconnect_action.isEnabled())
+        self.assertFalse(w.demo_action.isEnabled())
+        w.disconnect_action.trigger()
+        self.wait_for(lambda: not w.busy and not w.client)
+        self.assertFalse(w.snapshot_action.isEnabled())
+        self.assertTrue(w.demo_action.isEnabled())
+
+    def test_saved_interface_and_ports_do_not_leak_between_protocols(self):
+        w = self.window
+        address = '192.0.2.3'
+        with patch.object(desktop, 'interfaces', return_value=[(address, 24, 'Wi-Fi')]) as network:
+            w.refresh_interfaces()
+            w.family.setCurrentIndex(w.family.findData('aa'))
+            w.local_interface.setCurrentIndex(w.local_interface.findData(address))
+            w.listen_port.setValue(5618)
+            self.assertEqual(w.touch_profile.currentData(), 'legacy-dual')
+            self.assertFalse(w.touch_profile.model().item(2).isEnabled())
+            with patch.object(desktop.QInputDialog, "getText", return_value=("Тест", True)):
+                w.save_unit()
+            network.return_value = [('192.0.2.19', 24, 'Ethernet')]
+            w.refresh_interfaces()
+            w.refresh_interfaces()
+            self.assertIsNone(w.local_interface.currentData())
+            self.assertEqual(w.unit_list.currentData(), 'Тест')
+            network.return_value += [(address, 24, 'Wi-Fi')]
+            w.refresh_interfaces()
+            self.assertEqual(w.local_interface.currentData(), address)
+        w.family.setCurrentIndex(w.family.findData('iccoa'))
+        w.transport.setCurrentIndex(w.transport.findData('listen'))
+        self.assertEqual(w.listen_port.value(), 57209)
+        w.family.setCurrentIndex(w.family.findData('aa'))
+        self.assertEqual(w.listen_port.value(), 5618)
+        w.family.setCurrentIndex(w.family.findData('carlife'))
+        self.assertEqual(w.touch_profile.currentData(), 'action3-multi')
+        self.assertEqual(w.transport.currentData(), 'demo')
+
+    def test_inspector_and_toolbar_fit_compact_windows(self):
+        w = self.window
+        with patch.object(desktop, '_windows_driver_ui', return_value=True):
+            for theme in ('light', 'dark'):
+                w.theme.setCurrentIndex(w.theme.findData(theme))
+                w.resize(920, 580)
+                for protocol, modes in desktop.MODES.items():
+                    w.family.setCurrentIndex(w.family.findData(protocol))
+                    for mode in modes:
+                        w.transport.setCurrentIndex(w.transport.findData(mode))
+                        w.show_error('Проверка длинного сообщения. ' * 6)
+                        for index in range(w.tabs.count()):
+                            w.tabs.setCurrentIndex(index)
+                            self.app.processEvents()
+                            with self.subTest(theme=theme, protocol=protocol, mode=mode, tab=index):
+                                self.assertTrue(w.tabs.rect().contains(w.tabs.tabRect(index)))
+                                if w.inspector.isVisible():
+                                    self.assertEqual(w.inspector.currentWidget().horizontalScrollBar().maximum(), 0)
+                                if w.video.isVisible():
+                                    self.assertLess(w.video.geometry().bottom(), w.pause_button.y())
+                                    self.assertLess(w.stream_buttons[-1].geometry().right(), w.pause_button.x())
+                                self.assertLess(w.connect_button.geometry().right(), w.header.width())
+                                self.assertFalse(w.family.geometry().intersects(w.transport.geometry()))
+
+    def test_spinbox_hit_targets_follow_the_drawn_controls(self):
+        from PySide6.QtWidgets import QStyle, QStyleOptionSpinBox
+        w = self.window
+        w.tabs.setCurrentIndex(w.display_index)
+        self.app.processEvents()
+        editor = w.width
+        option = QStyleOptionSpinBox()
+        editor.initStyleOption(option)
+        value = editor.value()
+        for control, expected in ((QStyle.SC_SpinBoxUp, value+2), (QStyle.SC_SpinBoxDown, value)):
+            area = editor.style().subControlRect(QStyle.CC_SpinBox, option, control, editor)
+            self.assertGreaterEqual(area.width(), 20)
+            self.assertGreaterEqual(area.height(), 14)
+            QTest.mouseClick(editor, Qt.LeftButton, pos=area.center())
+            self.assertEqual(editor.value(), expected)
+
+    def test_metrics_dont_wait_for_slow_audio_or_enqueue_backlog(self):
+        from concurrent.futures import Future
+        pending = Future()
+        w = self.window
+        w.tabs.setCurrentIndex(4)
+        with patch.object(w.audio, 'request_snapshot', return_value=pending) as request:
+            for _ in range(3):
+                w.metrics_time = 0
+                w.refresh_metrics(None)
+            request.assert_called_once()
+            pending.set_result({'lanes': {'MEDIA': {'receiving': True}}})
+            w.refresh_metrics(None)
+            self.assertIn('тишина', w.audio_status.text())
+
     def test_head_unit_profiles_restore_transport_geometry_and_density(self):
         w = self.window
         w.family.setCurrentIndex(w.family.findData("aa"))

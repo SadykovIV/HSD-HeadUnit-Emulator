@@ -55,6 +55,25 @@ class WinUSBPath:
         return True
 
 
+def cached_product_names(nodes):
+    """Use one Configuration Manager instance per scan. Device names are optional."""
+    try:
+        cm = _ConfigManager()
+    except (OSError, WindowsInterfaceError):
+        return {}
+    products = {}
+    for node in nodes:
+        for prop in (0x0d, 0x01):  # CM_DRP_FRIENDLYNAME, CM_DRP_DEVICEDESC
+            try:
+                names = cm.strings(node, prop)
+            except (OSError, WindowsInterfaceError, UnicodeError):
+                continue
+            if names:
+                products[node] = names[0]
+                break
+    return products
+
+
 # Microsoft cfgmgr32.h: CM_DRP_* and CONFIGRET. All DLL loads are lazy.
 HARDWARE, COMPATIBLE, SERVICE, LOCATION = 2, 3, 5, 0x24
 UPPER_FILTERS, LOWER_FILTERS = 0x12, 0x13  # CM_DRP_*FILTERS, REG_MULTI_SZ

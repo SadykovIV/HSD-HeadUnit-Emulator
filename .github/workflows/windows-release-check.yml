@@ -6,7 +6,7 @@ on:
       tag:
         description: Release tag whose Windows ZIP should be tested
         required: true
-        default: v0.7.0
+        default: v0.7.1
         type: string
       expected_sha256:
         description: Expected SHA256 of the complete Windows ZIP
@@ -228,6 +228,8 @@ jobs:
 
           modules = ('test_usb_reselection', 'test_usb_claim_wait', 'test_desktop_session',
                      'test_windows_usb_interfaces', 'test_windows_winusb')
+          if (checkout / 'tests' / 'test_desktop_models.py').is_file():
+              modules += ('test_desktop_models',)
           suite = unittest.defaultTestLoader.loadTestsFromNames(['tests.' + name for name in modules])
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           if not result.wasSuccessful() or result.skipped or not result.testsRun:

@@ -1,6 +1,6 @@
 # HSD HeadUnit Emulator
 
-**Стабильный релиз 0.7.0 · 15 декабря 2026 года** · [English](README.md) · [Скачать](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/tag/v0.7.0) · [Изменения](CHANGELOG.md)
+**Стабильный релиз 0.7.1 · 16 декабря 2026 года** · [English](README.md) · [Скачать](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/tag/v0.7.1) · [Изменения](CHANGELOG.md)
 
 Эмулятор головного устройства для настройки HSD дома. Подключите телефон по USB или через локальную сеть, чтобы проверить экран, управление и звук. Выберите CarLife, Android Auto, CarbitLink, WeLink A1, Huawei HiCar, Car-Link (CarAuto) или ICCOA Carlink. Для CarPlay доступен стенд AirPlay после запуска сеанса через аксессуар iAP2. [Подключение и ограничения](docs/PROJECTION_RECEIVERS.md)
 
@@ -16,16 +16,16 @@
 
 ## Скачать и запустить
 
-Выберите ZIP **0.7.0** для своего компьютера. Python, Qt и необходимые для запуска библиотеки уже внутри.
+Выберите ZIP **0.7.1** для своего компьютера. Python, Qt и необходимые для запуска библиотеки уже внутри.
 
 | Скачать | Требования и запуск |
 | --- | --- |
-| [macOS arm64, ZIP](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/download/v0.7.0/HSD-HeadUnit-Emulator-0.7.0-macOS-arm64.zip) | Apple Silicon, **macOS 26+**. Распакуйте и откройте `HSD HeadUnit Emulator.app`. |
-| [Windows x64, ZIP](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/download/v0.7.0/HSD-HeadUnit-Emulator-0.7.0-Windows-x64.zip) | Распакуйте **всю папку** и запустите `HSDHeadUnitEmulator.exe` от обычного пользователя. Оставьте `runtime` рядом с EXE. |
+| [macOS arm64, ZIP](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/download/v0.7.1/HSD-HeadUnit-Emulator-0.7.1-macOS-arm64.zip) | Apple Silicon, **macOS 26+**. Распакуйте и откройте `HSD HeadUnit Emulator.app`. |
+| [Windows x64, ZIP](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/download/v0.7.1/HSD-HeadUnit-Emulator-0.7.1-Windows-x64.zip) | Распакуйте **всю папку** и запустите `HSDHeadUnitEmulator.exe` от обычного пользователя. Оставьте `runtime` рядом с EXE. |
 
 Приложение macOS имеет локальную подпись ad hoc без нотариализации Apple. Windows-приложение и помощник не подписаны Authenticode.
 
-[Контрольные суммы SHA256](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/download/v0.7.0/SHA256SUMS) · [Исходники, ZIP](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/archive/refs/tags/v0.7.0.zip)
+[Контрольные суммы SHA256](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/download/v0.7.1/SHA256SUMS) · [Исходники, ZIP](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/archive/refs/tags/v0.7.1.zip)
 
 Нажмите **Демо без телефона**, чтобы проверить изображение и управление. Для проверки аудиовыхода откройте **Звук → Проверить динамики**. Демо CarLife также можно запустить из командной строки.
 
@@ -45,6 +45,12 @@ open "HSD HeadUnit Emulator.app" --args --demo
 
 По умолчанию используется **CarLife v2 · Honda**. В разделе **Параметры ГУ → Протокол CarLife** доступны версии 2.1, 3.0, 3.1, 4.0 и 4.1 с авторизацией и согласованием шифрования. [Настройка и совместимость](docs/CARLIFE_AUTH.md)
 
+### Выбор телефона по USB
+
+Эмулятор показывает распознанные телефоны и Android-аксессуары. Если телефон один, он уже выбран. Если их несколько, выберите нужный порт. Подключение начинается только по кнопке **«Подключить»**.
+
+Если телефон не появился, обновите список кнопкой со стрелкой. Кнопка **«Все USB»** открывает полный список с названиями, идентификаторами и портами. Выберите устройство вручную или нажмите **«Только телефоны»**, чтобы вернуть фильтр. При отключении выбранного телефона эмулятор не переключится на соседнее устройство.
+
 ### Повторное подключение по USB
 
 Если телефон уже в режиме аксессуара CarLife, нажмите **«Подключить»**. После смены USB-адреса эмулятор узнает ранее проверенный телефон по порту и серийному номеру. Если порт занят другим окном эмулятора, нажмите в том окне **«Отключить»**. Новое подключение ожидает до минуты и продолжается, как только порт освобождается.
@@ -53,7 +59,7 @@ open "HSD HeadUnit Emulator.app" --args --demo
 
 ### Первое подключение по USB на Windows
 
-В верхней панели выберите **USB**, свой телефон и **«Подключить»**. Если указано **«требуется AOA»**, приложение запросит переход в режим аксессуара; USB ID может измениться. Обычное подключение не устанавливает драйверы. Комплектная `libusb-1.0.dll` — библиотека приложения. Штатный Android/Samsung-драйвер Windows может поддерживать MTP и ADB, но не давать приложению доступ к интерфейсу CarLife.
+Выберите **USB**, свой телефон и **«Подключить»**. При переходе в режим аксессуара AOA может измениться USB ID. Обычное подключение не устанавливает драйверы. Комплектная `libusb-1.0.dll` — библиотека приложения. Штатный Android/Samsung-драйвер Windows может поддерживать MTP и ADB без доступа к интерфейсу CarLife.
 
 - **`18d1:2d00`** — аксессуар без ADB. Нажмите «Подключить»: мастер WinUSB не настраивает этот ID. Включать отладку по USB ради CarLife не нужно.
 - **`18d1:2d01`** — отдельные функции CarLife и ADB. Если подключение работает, оставьте драйверы как есть. Иначе завершите активную сессию и откройте **«Драйверы USB» → «Настроить WinUSB…»**. Сверьте порт и **`USB\VID_18D1&PID_2D01&MI_00`**. Кнопка **«Зарегистрировать»** открывает приложениям путь к уже назначенному WinUSB; **«Назначить WinUSB»** может заменить драйвер только этого интерфейса. После подтверждения права администратора получает помощник, а не эмулятор. Затем нажмите «Подключить» вручную.

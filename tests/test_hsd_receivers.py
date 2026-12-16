@@ -85,6 +85,33 @@ class ReceiverContracts(unittest.TestCase):
 
 
 class WireTests(unittest.IsolatedAsyncioTestCase):
+    async def test_resumed_aap_only_discards_bounded_old_usb_fragments_before_version(self):
+        usb = SimpleNamespace(evidence={"entry": "ALREADY_ACCESSORY"})
+        aap = aa.AAP(SimpleNamespace(sock=usb), None)
+        old = (2, 11, None, b"old")
+        version = (0, 3, None, b"\x00\x02version")
+        async def frame():
+            return next(packets)
+        aap.frame = frame
+        packets = iter([old, old, version])
+        self.assertEqual(await aap.expect(2), b"version")
+        self.assertEqual(usb.evidence["previous_aap_fragments"], 2)
+        for op, entry, sequence in ((3, "ALREADY_ACCESSORY", [old]), (2, "NEW", [old]),
+                                    (2, "ALREADY_ACCESSORY", [old] * 65)):
+            usb.evidence["entry"] = entry
+            packets = iter(sequence)
+            with self.assertRaises(ValueError):
+                await aap.expect(op)
+
+    async def test_android_auto_exit_requests_a_user_initiated_shutdown(self):
+        replies = []
+        async def send(ch, op, payload):
+            replies.append((ch, op, fields(payload)))
+        aap = aa.AAP(None, None)
+        aap.send = send
+        await aap.request_exit()
+        self.assertEqual(replies, [(0, 15, {1: 1})])
+
     async def test_android_auto_focus_audio_video_and_input(self):
         with tempfile.TemporaryDirectory() as folder:
             audio = []

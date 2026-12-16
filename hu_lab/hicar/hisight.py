@@ -1,6 +1,5 @@
 """HiSight RTSP session setup."""
 import re
-import time
 from .cipher import Cipher
 from .control_wire import Messages
 from .nearby_wire import ProtocolError

@@ -78,7 +78,7 @@ def run_gui(host, port, output_dir, duration=60, width=1280, height=720, fps=30,
     from .client import HUClient
     from .protocol import ProtocolError
 
-    app = QApplication.instance() or QApplication([])
+    _app = QApplication.instance() or QApplication([])
     # A session owns its event loop. Closing it must not quit another GUI run
     # sharing this QApplication, nor leave a queued global quit behind.
     event_loop = QEventLoop()

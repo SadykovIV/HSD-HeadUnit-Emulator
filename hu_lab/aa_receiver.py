@@ -75,7 +75,19 @@ class AAP:
         await self.stream.write(struct.pack(">BBHH", 0, 3, len(data) + 2, op) + data)
 
     async def expect(self, op):
-        channel, flags, _, data = await self.frame()
+        evidence = getattr(self.client.sock, "evidence", {})
+        resumed = op == 2 and evidence.get("entry") == "ALREADY_ACCESSORY"
+        skipped = 0
+        while True:
+            channel, flags, _, data = await self.frame()
+            if not (resumed and flags & 8):
+                break
+            # AOA can retain encrypted fragments after an interrupted session.
+            # Discard only before the version reply. TLS always starts afresh.
+            skipped += 1
+            if skipped > 64:
+                raise ValueError("Android Auto продолжает прошлый сеанс. Отключите его в HSD и переподключите USB.")
+            evidence["previous_aap_fragments"] = skipped
         if channel or flags != 3 or data[:2] != struct.pack(">H", op):
             raise ValueError("Ошибка согласования Android Auto")
         return data[2:]
@@ -160,6 +172,7 @@ class AAP:
 
     async def project(self):
         self.client.stage("WAIT_VIDEO", "Android Auto · согласование экрана и звука")
+        self.client.request_exit = self.request_exit
         while True:
             channel, control, op, body = await self.receive()
             if control and op == 7:
@@ -175,6 +188,8 @@ class AAP:
                 elif op == 15:
                     await self.send(0, 16)
                     self.client.stage("CLOSED", "Телефон завершил Android Auto")
+                    return
+                elif op == 16 and self.client.halt.is_set():
                     return
                 elif op == 18:
                     grant = {1: 1, 2: 2, 3: 2, 4: 3}.get(fields(body).get(1), 3)
@@ -203,6 +218,11 @@ class AAP:
                     self.client.pcm(payload, 16000, 1, TTS)
                 if not op:
                     await self.send(channel, 0x8004, protobuf(f1=self.sessions.get(channel, 0), f2=1))
+
+    async def request_exit(self):
+        # AAP ByeByeRequest / USER_SELECTION. Closing a USB handle alone
+        # leaves Android's accessory open until the cable is unplugged.
+        await self.send(0, 15, protobuf(f1=1))
 
 
 async def run(client):

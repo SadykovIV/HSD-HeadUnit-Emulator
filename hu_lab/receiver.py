@@ -15,16 +15,8 @@ from .audio import MEDIA_INIT, MEDIA_DATA, TTS_INIT, TTS_DATA
 from .protocol import MEDIA, TTS, Packet, protobuf
 from .touch import DOWN, MOVE, UP, CANCEL, POINTER_DOWN, POINTER_UP, profile_name
 
-FAMILIES = {"carlife": "CarLife", "carbit": "CarbitLink", "welink": "WeLink", "hicar": "Huawei HiCar",
-            "aa": "Android Auto", "erya": "Car-Link / CarAuto", "iccoa": "ICCOA Carlink", "carplay": "CarPlay"}
-MODES = {"carlife": ("usb", "wifi", "tcp", "demo"), "carbit": ("wifi", "usb"),
-         "welink": ("usb",), "hicar": ("ncm",), "aa": ("listen", "tcp", "usb"),
-         "erya": ("wifi", "usb"), "iccoa": ("usb", "listen"), "carplay": ("listen",)}
-ACCESSORIES = {"carbit": ("Carbit", "CarbitDriverOversea", "CarbitLink", "1.0", "", "HSD"),
-               "welink": ("Mapbar, Inc", "WeLink", "WeLink", "1.0", "", "HSD"),
-               "aa": ("Android", "Android Auto", "HSD HeadUnit", "1.0", "", "HSD"),
-               "erya": ("eryanet, INC.", "eryaglobal", "CarAuto", "1.0", "", "HSD"),
-               "iccoa": ("ICCOA", "CarLink", "HSD HeadUnit", "1.0.0", "", "")}
+from .projection_profiles import ACCESSORIES as ACCESSORIES, FAMILIES as FAMILIES, MODES as MODES, PROFILES
+
 NAL = re.compile(rb"\x00\x00(?:\x00)?\x01")
 
 
@@ -109,7 +101,8 @@ class ReceiverClient:
         self.backend = config.profile.upper() + "_" + config.transport.upper()
         self.session = SimpleNamespace(state="CONNECTING", width=config.width, height=config.height, fps=config.fps,
             requested=dict(width=config.width, height=config.height, fps=config.fps), accepted=None)
-        dual = config.profile not in ("hicar", "carplay") and profile_name(config.touch_profile) != "LEGACY_SINGLE"
+        profile = PROFILES[config.profile]
+        dual = profile.contacts > 1 and profile_name(config.touch_profile) != "LEGACY_SINGLE"
         self.touch_profile = "LEGACY_DUAL" if dual else "LEGACY_SINGLE"
         self.usb_factory, self.sock = usb_factory, None
         self.audio_sink, self.on_frame_available, self.on_decoded_frame = audio_sink, on_frame_available, on_decoded_frame
@@ -124,15 +117,14 @@ class ReceiverClient:
         self.halt, self.started = threading.Event(), threading.Event()
         self.stopped = False
         self.loop = self.task = self.thread = self.input_handler = None
+        self.request_exit = None
         self.decoder = av.CodecContext.create("h264", "r")
         self.decoder.thread_count = 1
         self.parameter_sets = {}
         self.audio_formats = {}
         self.state_since = time.monotonic()
         self.peer = None
-        self.hard_keys = {"home", "back"} if config.profile == "hicar" else set()
-        if config.profile in ("welink", "aa", "iccoa"):
-            self.hard_keys = {"home", "back", "previous", "next", "play", "stop"}
+        self.hard_keys = profile.keys
 
     def start(self):
         self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -164,6 +156,7 @@ class ReceiverClient:
                     self.error = f"{self.detail} — {str(cause) or type(cause).__name__}"
                     self.session.state = "ERROR"
         finally:
+            self.request_exit = None
             self.halt.set()
 
     async def _run(self):
@@ -314,9 +307,22 @@ class ReceiverClient:
         self._enqueue([("key", name)])
 
     def stop(self):
+        if self.stopped:
+            return
+        request = self.request_exit if not self.halt.is_set() else None
         self.halt.set()
+        if request and self.loop.is_running():
+            try:
+                self.loop.call_soon_threadsafe(self._schedule_exit, request)
+            except RuntimeError:
+                pass  # The peer finished closing in parallel.
+            self.thread.join(.8)
+        errors = []
         if self.sock:
-            self.sock.shutdown()
+            try:
+                self.sock.shutdown()
+            except OSError as error:
+                errors.append(str(error))
         if self.loop and not self.loop.is_closed():
             try:
                 self.loop.call_soon_threadsafe(self.task.cancel)
@@ -327,9 +333,23 @@ class ReceiverClient:
             if self.thread.is_alive():
                 raise RuntimeError("Приёмник ещё завершает соединение")
         if self.sock:
-            self.sock.close()
+            try:
+                self.sock.close()
+            except OSError as error:
+                errors.append(str(error))
         self.stopped = True
         self.session.state = "ERROR" if self.error else "CLOSED"
+        if errors:
+            raise RuntimeError(", ".join(errors))
+
+    def _schedule_exit(self, request):
+        async def send_exit():
+            try:
+                await request()
+            except Exception:
+                # The peer may have already closed. Continue with local shutdown.
+                self.task.cancel()
+        asyncio.create_task(send_exit())
 
     def summary(self):
         return dict(session_id=self.session_id, profile=self.config.profile, backend=self.backend,

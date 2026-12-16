@@ -254,7 +254,7 @@ async def video_control(client, key, port):
                     _, input_tx = await open_channel(client, session.input_endpoint)
                     encoder = Input(key, cfg.width, cfg.height)
                     client.resources.callback(encoder.cipher.close)
-                    async def input_events(events):
+                    async def input_events(events, input_tx=input_tx, encoder=encoder):
                         for event in events:
                             if event[0] == "key":
                                 await send(input_tx, encoder.key(event[1], True) + encoder.key(event[1], False))

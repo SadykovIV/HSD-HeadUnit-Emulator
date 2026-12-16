@@ -1,6 +1,7 @@
 """Post-bootstrap AirPlay receiver for HSD CarPlay lab sessions (no iAP2 hardware)."""
 import asyncio
 from array import array
+from functools import partial
 import plistlib
 import struct
 
@@ -224,7 +225,7 @@ async def run(client):
                         jobs[kind] = group.create_task(video(client, receiver, key))
                     elif kind in (100, 101) and item["audioFormat"] == (32768 if kind == 100 else 16):
                         transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(
-                            lambda: Sound(client, kind, key), local_addr=(host, 0))
+                            partial(Sound, client, kind, key), local_addr=(host, 0))
                         client.resources.callback(transport.close)
                         port = transport.get_extra_info("sockname")[1]
                     else:

@@ -11,12 +11,12 @@ import ctypes as C
 import ctypes.util
 from contextlib import contextmanager
 import hashlib
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 import sys
 import threading
 import time
-from typing import Callable
+from collections.abc import Callable
 
 
 class USBError(RuntimeError):
@@ -537,7 +537,7 @@ class USBHandle:
                 if not 0 <= transferred.value <= max_bytes:
                     raise USBError('bulk read invalid transferred count', -1)
                 if transferred.value:
-                    return bytes(array[:transferred.value])
+                    return C.string_at(array, transferred.value)
             raise InterruptedError('USB read cancelled')
 
     def write(self, data: bytes, timeout: float = 2) -> int:

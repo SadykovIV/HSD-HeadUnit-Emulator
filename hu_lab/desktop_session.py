@@ -9,12 +9,13 @@ from dataclasses import asdict, dataclass
 import json
 import os
 from pathlib import Path
-import sys
 import threading
 from functools import partial
 import uuid
 
-from .receiver import ACCESSORIES, FAMILIES, MODES, ReceiverClient
+from .projection_profiles import ACCESSORIES, FAMILIES, PROFILES
+from .usb_picker import describe_devices
+from .receiver import ReceiverClient
 from .client import HUClient
 from .cluster import DesktopClusterSession, MEDIA_INFO, MEDIA_PROGRESS_BAR, MODULE_STATUS, NAVI_NEXT_TURN_INFO, SUBSCRIBE_DONE
 from .honda_reference import HondaReferenceSession
@@ -99,6 +100,8 @@ def list_usb_devices(usb_factory=None):
             item.update(desktop_supported=reason is None, desktop_reason=reason,
                         label=f"{identity.vid:04x}:{identity.pid:04x} · port {identity.physical_key} · address {identity.address}")
             result.append(item)
+        if usb_factory is None:
+            describe_devices(result)
         return sorted(result, key=lambda item: (not item["desktop_supported"], item["label"]))
     finally:
         usb.close()
@@ -242,7 +245,8 @@ class DesktopConfig:
 
     def validate(self):
         family = self.profile if self.profile in FAMILIES else "carlife"
-        if self.transport not in MODES[family] or self.transport == "demo":
+        profile = PROFILES[family]
+        if self.transport not in profile.modes or self.transport == "demo":
             raise ValueError("Supported connections are native Wi-Fi, a TCP development stream, or USB")
         if type(self.aoa_start) is not bool or (self.aoa_start and self.transport != "usb"):
             raise ValueError("AOA start is an explicit USB-only option")
@@ -261,12 +265,12 @@ class DesktopConfig:
         if self.trace_mode not in ("sampled", "full"):
             raise ValueError("Unknown trace mode")
         profile_name(self.touch_profile)
-        if family != "carlife" and self.transport in ("wifi", "ncm", "listen"):
+        if self.transport == profile.local_mode:
             from ipaddress import IPv4Address
             addr = IPv4Address(self.host)
             if addr.is_multicast or addr.is_unspecified or not 1 <= self.prefix_length <= 32:
                 raise ValueError("Выберите локальный IPv4-адрес сетевого интерфейса")
-            if family == "carplay":
+            if profile.needs_peer:
                 try:
                     peer = IPv4Address(self.peer_ip or "")
                     if peer.is_multicast or peer.is_unspecified:

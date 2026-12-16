@@ -220,6 +220,18 @@ class QtPlaybackContractTest(unittest.TestCase):
         self.assertTrue(threaded.snapshot()["closed"])
         threaded.close()
 
+    def test_idle_audio_timer_restarts_only_after_new_format(self):
+        player = audio.DesktopAudioPlayer()
+        try:
+            active = player._output.timer.isActive
+            for _ in range(2):
+                self.assertFalse(player._call(active))
+                player.submit(init())
+                self.assertTrue(player._call(active))
+                player.reset()
+        finally:
+            player.close()
+
     def test_short_device_writes_preserve_every_byte_and_volume(self):
         self.player.set_volume(.4)
         self.buffer.submit(init())

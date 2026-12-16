@@ -1,5 +1,6 @@
 """Cross-platform HeadUnit desktop application. Audio playback uses a dedicated Qt thread."""
 import argparse
+from functools import partial
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
@@ -12,28 +13,33 @@ import threading
 import time
 import uuid
 
-from PySide6.QtCore import Qt, QEvent, QPointF, QRectF, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QImage, QEventPoint, QInputDevice, QKeySequence, QPainter, QPalette, QPen, QPixmap, QTransform
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
-    QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
-    QInputDialog, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider,
-    QSpinBox, QSplitter, QTabBar, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QImage, QKeySequence, QPalette, QPixmap
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog,
+    QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QScrollArea, QSlider, QSizePolicy,
+    QSplitter, QTabBar, QStackedWidget, QVBoxLayout, QWidget,
+)
+from . import desktop_settings as settings
 from .desktop_audio import DesktopAudioPlayer
+from .desktop_metrics import audio_status, recent_fps
 from .desktop_cluster import ClusterPage
 from . import __version__ as VERSION
 from .desktop_session import DesktopConfig, create_client, list_usb_devices
 from .modern import VERSIONS
-from .receiver import FAMILIES, MODES
+from .projection_profiles import FAMILIES, MODES as MODES, PROFILES
+from .usb_picker import UsbPicker
 from .receiver_discovery import interfaces
 from .wireless import discover_phones
 from .desktop_demo import DemoPeer
-from .desktop_input import DesktopInputArbiter, DesktopTouchInput, contact_limit
-from .macos_touch import MacOSTrackpad
+from .desktop_video import VideoSurface
+from .desktop_widgets import CheckBox, ChoiceBox, IconButton, NumberBox, button, label
 from .desktop_theme import stylesheet
-from .keyboard_input import HIDKeyboard, qt_keyboard_command
-from .geometry import Rect, ViewportTransform
+from .keyboard_input import HIDKeyboard as HIDKeyboard, qt_keyboard_command
 from .touch import two_pointer_gesture
-from .usb import USBError, USBIdentity
+from .usb import USBIdentity
+from .desktop_lifecycle import (AudioIngress, ConnectionAttemptFailed, owner_hint, usb_label,
+                                start_session, stop_session)
 from .windows_driver_setup import inspect_setup, apply_setup
 from .frame_wake import FrameWake
 from .macos_activity import UserInitiatedActivity
@@ -43,541 +49,6 @@ DESKTOP_PROFILE = 'honda-v2'
 
 def _windows_driver_ui():
     return sys.platform == 'win32'
-
-def _usb_label(identity):
-    if not identity:
-        return 'не определено'
-    ports = '.'.join(map(str, identity['ports']))
-    return f"{identity['vid']:04x}:{identity['pid']:04x} (порт {identity['bus']}:{ports}, адрес {identity['address']})"
-
-
-def _owner_hint(owner):
-    if owner == 'HSD HeadUnit Emulator':
-        return 'Порт USB занят другим сеансом HSD HeadUnit Emulator. Нажмите «Отключить» в его окне.'
-    if owner.rsplit(', ', 1)[-1] == 'livi-helperd':
-        return 'Интерфейс CarLife занят LIVI (livi-helperd). Завершите LIVI через ⌘Q.'
-    return f'Интерфейс CarLife занят: {owner}. Освободите USB-подключение в этом приложении.'
-
-
-class _ConnectionAttemptFailed(Exception):
-    """Carry the failed attempt's own report from the connection worker to Qt."""
-    def __init__(self, report):
-        self.report = report
-        detail = report['connection_failure']
-        stage = detail['stage']
-        message = report['error']
-        protocol = FAMILIES.get(report.get('profile'), 'CarLife')
-        issue = detail.get('selection_reason')
-        if detail.get('claim_owner'):
-            message = _owner_hint(detail['claim_owner']) + ' Затем нажмите «Подключить».'
-        elif report['platform'] == 'darwin' and stage == 'accessory_claim' and detail.get('code') in (-3, -6):
-            message = ('macOS не дала доступ к интерфейсу CarLife. Проверьте доступ к USB-аксессуарам '
-                       'и закройте другие программы проекции, затем нажмите «Подключить».')
-        elif detail.get('reason') == 'cancelled':
-            message = 'Подключение отменено.'
-        elif issue == 'adb_only':
-            message = (f'Через WinUSB доступен только ADB. Для {protocol} нужен отдельный '
-                       'интерфейс аксессуара 0 с драйвером WinUSB.')
-        elif issue in ('no_winusb', 'no_verified_accessory'):
-            message = (f'Windows не предоставила доступный WinUSB-интерфейс {protocol} с нужными '
-                       'каналами. Подробности — в отчёте этой попытки.')
-        elif issue == 'cannot_open':
-            message = 'Не удалось открыть интерфейс WinUSB выбранного устройства. Код Windows — в отчёте.'
-        elif issue == 'device_changed':
-            message = 'Выбранное USB-устройство изменилось. Обновите список и выберите его заново.'
-        elif issue in ('ambiguous', 'enumeration_failed'):
-            message = 'Windows не смогла подтвердить принадлежность интерфейса выбранному устройству. Обновите список.'
-        elif stage == 'post_aoa_wait' and detail.get('aoa_control_complete'):
-            message = 'После запроса перехода в AOA аксессуар не обнаружен на выбранном порту. Обновите список USB.'
-        elif detail.get('reason') == 'enumeration_changed':
-            message = 'Выбранное USB-устройство изменилось или недоступно. Обновите список и выберите его заново.'
-        elif stage in ('preflight_discovery', 'preflight_selection', 'native_discovery'):
-            message = 'Не удалось найти выбранное USB-устройство. Обновите список и проверьте выбранный порт.'
-        elif stage == 'aoa_control':
-            message = 'Не удалось завершить запрос переключения в AOA. Проверьте USB-подключение и обновите список.'
-        elif detail.get('operation') and detail.get('attempted_identity'):
-            step = {
-                'preflight_normal_open': 'до перехода в AOA', 'native_normal_open': 'до перехода в AOA',
-                'preflight_accessory_open': 'в режиме AOA', 'native_accessory_open': 'в режиме AOA',
-                'post_aoa_accessory_open': 'после перехода в AOA', 'accessory_claim': 'при захвате интерфейса AOA',
-            }.get(stage, '')
-            target = detail['attempted_identity']
-            device = f"{target['vid']:04x}:{target['pid']:04x}"
-            code = detail.get('name') or detail.get('code')
-            message = f'USB {device}: ошибка {step} ({code}). Обновите список устройств.'
-            if report['platform'] == 'win32' and detail.get('code') in (-3, -5, -12):
-                message += ' Проверьте драйвер этого интерфейса в диспетчере устройств Windows.'
-        selection = (detail.get('windows_selection') or {}).get('target') or detail.get('selected_identity') or {}
-        if issue in ('adb_only', 'no_winusb', 'no_verified_accessory') and selection.get('pid') == 0x2d01:
-            message += ' Откройте «Приборка и HUD» → «Настроить WinUSB…».'
-        elif issue in ('no_winusb', 'no_verified_accessory') and selection.get('pid') == 0x2d00:
-            message += ' Откройте «Драйверы USB» → «Папка Drivers» для настройки аксессуара 18D1:2D00.'
-        super().__init__(message)
-
-
-
-class ChoiceBox(QComboBox):
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(QPen(self.palette().color(QPalette.Text), 1.5))
-        x, y = self.width()-14, self.height()/2
-        painter.drawPolyline([QPointF(x-4,y-2), QPointF(x,y+2), QPointF(x+4,y-2)])
-
-
-class CheckBox(QCheckBox):
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        if self.isChecked():
-            painter = QPainter(self)
-            painter.setRenderHint(QPainter.Antialiasing)
-            painter.setPen(QPen(self.palette().color(QPalette.Window), 2))
-            y = self.height()/2
-            painter.drawPolyline([QPointF(4,y), QPointF(8,y+4), QPointF(14,y-4)])
-
-
-def label(text, name=None, wrap=False):
-    result = QLabel(text)
-    if name:
-        result.setObjectName(name)
-    result.setWordWrap(wrap)
-    return result
-
-
-def button(text, callback, primary=False):
-    result = QPushButton(text)
-    result.clicked.connect(callback)
-    if primary:
-        result.setObjectName('primary')
-    return result
-
-
-class AudioIngress:
-    """Fence reader callbacks before disconnect/reset on the UI thread."""
-    def __init__(self, audio):
-        self.audio = audio
-        self.lock = threading.Lock()
-        self.enabled = True
-
-    def submit(self, packet):
-        with self.lock:
-            if self.enabled:
-                self.audio.submit(packet)
-
-    def close(self):
-        with self.lock:
-            self.enabled = False
-
-
-class VideoSurface(QWidget):
-    def __init__(self, owner):
-        super().__init__()
-        self.owner = owner
-        self.image = None
-        self.transform = None
-        self.index = 0
-        self.generation = -1
-        self.pressed = False
-        self.touch_input = DesktopTouchInput()
-        self.input_arbiter = DesktopInputArbiter()
-        self.trackpad = MacOSTrackpad()
-        self.native_cancelled = False
-        self.input_source = None
-        self.wheel_finish = QTimer(self)
-        self.wheel_finish.setSingleShot(True)
-        self.wheel_finish.timeout.connect(self.finish_contacts)
-        self.setAttribute(Qt.WA_AcceptTouchEvents)
-        # Receive the final surviving finger as well as the initial single
-        # finger. The arbiter starts indirect input only when a second arrives.
-        self.setAttribute(Qt.WA_TouchPadAcceptSingleTouchEvents)
-        self.setAttribute(Qt.WA_InputMethodEnabled)
-        self.setMinimumSize(480, 270)
-        self.setMouseTracking(True)
-        self.setFocusPolicy(Qt.StrongFocus)
-
-    def clear(self):
-        self.cancel('video_cleared')
-        self.image = self.transform = None
-        self.index = 0
-        self.generation = -1
-        self.pressed = False
-        self.update()
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        empty_background = '#edf2f8' if self.owner.theme_variant == 'light' else '#080e14'
-        painter.fillRect(self.rect(), QColor('#080e14' if self.image is not None else empty_background))
-        client = self.owner.client
-        if self.image is not None and client and self.generation == client.decoder_generation:
-            self.transform = ViewportTransform(self.image.width(), self.image.height(),
-                Rect(0, 0, self.width(), self.height()), self.owner.fit.currentData(),
-                self.owner.rotation.currentData(), backing_scale=self.devicePixelRatioF())
-            painter.setClipRect(self.rect())
-            painter.setTransform(QTransform(*self.transform.affine))
-            painter.drawImage(QRectF(0, 0, self.image.width(), self.image.height()), self.image)
-            points = self.touch_input.pointers
-            if points:
-                painter.setPen(QColor('#4da4ff'))
-                painter.setBrush(QColor(77, 164, 255, 60))
-                for point in points:
-                    painter.drawEllipse(QPointF(point.x, point.y), 10, 10)
-                if len(points) == 2:
-                    painter.drawLine(QPointF(points[0].x, points[0].y), QPointF(points[1].x, points[1].y))
-            painter.end()
-            client.mark_presented(self.index, time.monotonic_ns())
-        else:
-            self.transform = None
-            self.paint_preview(painter)
-            painter.end()
-
-    def paint_preview(self, painter):
-        owner = self.owner
-        dark = owner.theme_variant == 'dark'
-        primary, muted, accent, panel, border = (
-            ('#eef6ff', '#a2b5cb', '#73ded0', '#132331', '#315265') if dark else
-            ('#183249', '#4b657d', '#117a80', '#ffffff', '#b5cddc'))
-        painter.setRenderHint(QPainter.Antialiasing)
-        width, height = owner.width.value(), owner.height.value()
-        if owner.rotation.currentData() in (90, 270):
-            width, height = height, width
-        center = self.width()/2
-        scale = min((self.width() - 60) / width, 460 / width, max(36, self.height() * .43) / height)
-        w, h = width * scale, height * scale
-        middle = self.height()/2 - 36
-        frame = QRectF(center-w/2, middle-h/2, w, h)
-        painter.setPen(QColor(border))
-        painter.setBrush(QColor(panel))
-        painter.drawRoundedRect(frame, 12, 12)
-        painter.setClipRect(frame.adjusted(6, 6, -6, -6))
-        painter.setOpacity(.38)
-        for i in range(-9, 10):
-            for j in range(-6, 7):
-                painter.drawPoint(QPointF(center + i*24, middle + j*24))
-        painter.setOpacity(1.)
-        painter.setClipping(False)
-        def line(y, text, size, color, bold=False):
-            font = painter.font()
-            font.setPixelSize(size)
-            font.setBold(bold)
-            painter.setFont(font)
-            painter.setPen(QColor(color))
-            text = painter.fontMetrics().elidedText(text, Qt.ElideRight, max(0, self.width()-36))
-            painter.drawText(QRectF(8, y-15, self.width()-16, 30), Qt.AlignCenter, text)
-        if w > 108 and h > 42:
-            line(middle, f'{width} × {height}', 22 if w > 200 else 13, primary, True)
-        painter.setBrush(QColor(accent))
-        painter.setPen(Qt.NoPen)
-        painter.drawRoundedRect(QRectF(center-min(26,w/5), frame.bottom()-8, min(52,w*2/5), 3), 1.5, 1.5)
-        line(frame.top()-24, owner.unit_name.text().strip() or 'HSD HeadUnit', 15, accent, True)
-        line(frame.bottom()+28, owner.preview_title(), 18, primary, True)
-        text = getattr(owner.client, 'detail', '') or owner.preview_step()
-        line(frame.bottom()+57, text, 14, muted)
-        pin = getattr(owner.client, 'pairing_hint', '')
-        if pin:
-            line(frame.bottom()+84, pin, 16, accent, True)
-
-    def cancel(self, reason):
-        self.input_arbiter.cancel()
-        if self.input_source == 'native_zoom':
-            self.native_cancelled = True
-        self._cancel_remote(reason)
-
-    def _cancel_remote(self, reason):
-        """Release protocol contacts without forgetting physical ownership."""
-        self.wheel_finish.stop()
-        self.owner.gesture_frames.clear()
-        if self.touch_input.active:
-            self.owner.invoke(lambda: self.touch_input.cancel(reason), quiet=True)
-        if self.owner.client and self.owner.client.pending_touch:
-            self.owner.invoke(lambda: self.owner.client.cancel_touch(reason), quiet=True)
-        self.pressed = False
-        self.input_source = None
-        self.update()
-
-    def mapped_point(self, position):
-        client = self.owner.client
-        if not client or self.owner.busy or client.session.state != 'STREAMING' or not self.transform or self.generation != client.decoder_generation:
-            return None
-        result = self.transform.view_to_video(position.x(), position.y())
-        return result if result and client.input_content_contains(*result) else None
-
-    def point(self, event):
-        return self.mapped_point(event.position())
-
-    def visible_video_bounds(self):
-        """Video-pixel bounds visible through fit/crop and all four rotations."""
-        if self.transform is None:
-            return None
-        viewport, image = self.transform.viewport, self.transform.rectangle
-        left, top = max(viewport.x, image.x), max(viewport.y, image.y)
-        right = min(viewport.x + viewport.width, image.x + image.width)
-        bottom = min(viewport.y + viewport.height, image.y + image.height)
-        if right <= left or bottom <= top:
-            return None
-        # Right/bottom edges are exclusive in ViewportTransform. Use points
-        # just inside them, then the same pixel quantization as pointer input.
-        epsilon = min(1e-5, (right - left) / 4, (bottom - top) / 4)
-        points = [self.transform.view_to_video(x, y)
-                  for x in (left + epsilon, right - epsilon)
-                  for y in (top + epsilon, bottom - epsilon)]
-        if any(point is None for point in points):
-            return None
-        xs, ys = zip(*points)
-        return Rect(min(xs), min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1)
-
-    def finish_contacts(self):
-        self.wheel_finish.stop()
-        self.owner.invoke(self.touch_input.finish, quiet=True)
-        self.input_source = None
-        self.pressed = False
-        self.update()
-
-    def begin_pinch(self, point, source):
-        self.owner.cancel_typing()
-        self._cancel_remote('new_' + source)
-        success = self.owner.invoke(lambda: self.touch_input.begin_pinch(
-            self.owner.client, *point, self.generation, source=source,
-            bounds=self.visible_video_bounds()), quiet=True)
-        if success: self.input_source = source
-        self.update()
-        return success
-
-    def normalized_trackpad_point(self, x, y):
-        """Map the whole pad to visible MD content, including display rotation."""
-        client = self.owner.client
-        bounds = self.visible_video_bounds()
-        if client is None or bounds is None:
-            return None
-        content = self.touch_input._content(client)
-        left, top = max(bounds.x, content.x), max(bounds.y, content.y)
-        right = min(bounds.x + bounds.width, content.x + content.width) - 1
-        bottom = min(bounds.y + bounds.height, content.y + content.height) - 1
-        if right < left or bottom < top:
-            return None
-        corners = [self.transform.video_to_view(px, py)
-                   for px in (math.ceil(left), math.floor(right))
-                   for py in (math.ceil(top), math.floor(bottom))]
-        xs, ys = zip(*corners)
-        return self.mapped_point(QPointF(min(xs) + x * (max(xs) - min(xs)),
-                                        min(ys) + y * (max(ys) - min(ys))))
-
-    def touch_event(self, event):
-        kind = event.type()
-        if kind == QEvent.TouchCancel:
-            self.cancel('qt_touch_cancel')
-            return
-        device = event.pointingDevice()
-        indirect = device is not None and device.type() == QInputDevice.DeviceType.TouchPad
-        native = (self.trackpad.read(event.timestamp()) if indirect and
-                  QApplication.platformName() == 'cocoa' else None)
-        if native is not None and native.cancelled:
-            self.cancel('trackpad_cancel')
-            return
-        if native is not None:
-            active, lifted = native.contacts, native.released
-            source = 'trackpad'
-            mapper = lambda item: self.normalized_trackpad_point(item[1], item[2])
-        else:
-            active, lifted = [], []
-            for point in event.points():
-                target = lifted if kind == QEvent.TouchEnd or point.state() == QEventPoint.State.Released else active
-                target.append((point.id(), point.position()))
-            source = 'qt_trackpad' if indirect else 'qt_touch'
-            mapper = lambda item: self.mapped_point(item[1])
-        client = self.owner.client
-        maximum = contact_limit(client.touch_profile) if client else 0
-        action = self.input_arbiter.contacts(len(active), maximum, indirect=indirect)
-        if action == 'ignore':
-            return
-        if action == 'cancel':
-            self._cancel_remote('touch_contact_limit')
-            return
-        if self.input_source not in ('trackpad', 'qt_trackpad', 'qt_touch'):
-            if not active:
-                return
-            self.setFocus()
-            self.owner.cancel_typing()
-            self._cancel_remote('touch_begin')
-            self.input_source = source
-        elif self.input_source != source:
-            # Do not mix AppKit identity values and Qt point IDs midway through
-            # an interaction if a native event could not be verified.
-            self.cancel('touch_source_changed')
-            return
-        values, released = [], []
-        for rows, output in ((active, values), (lifted, released)):
-            for item in rows:
-                mapped = mapper(item)
-                if mapped is None:
-                    self.cancel('touch_outside_video')
-                    return
-                output.append((item[0], *mapped))
-        success = self.owner.invoke(lambda: self.touch_input.contacts(
-            client, values, self.generation, source=source, released=released), quiet=True)
-        if not success:
-            self.cancel('touch_send_failed')
-        elif not values:
-            self.input_source = None
-        self.update()
-
-    def event(self, event):
-        kind = event.type()
-        if kind in (QEvent.WindowDeactivate, QEvent.Hide):
-            self.cancel('surface_inactive')
-        if (kind == QEvent.ShortcutOverride and self.owner.keyboard_ready()
-                and not event.matches(QKeySequence.Quit)):
-            # Let the subsequent key press reach Android while the projection
-            # owns focus, instead of triggering e.g. local disconnect/save.
-            event.accept()
-            return True
-        if (kind == QEvent.KeyPress and event.key() in (Qt.Key_Tab, Qt.Key_Backtab)
-                and self.owner.keyboard_ready()):
-            # QWidget normally consumes Tab for local focus traversal. When
-            # typing into the projected device, it belongs to Android instead.
-            if self.owner.keyboard_event(event):
-                event.accept()
-                return True
-        if kind in (QEvent.TouchBegin, QEvent.TouchUpdate, QEvent.TouchEnd, QEvent.TouchCancel):
-            self.touch_event(event)
-            event.accept()
-            return True
-        if kind == QEvent.NativeGesture:
-            gesture = event.gestureType()
-            if gesture == Qt.NativeGestureType.EndNativeGesture:
-                if self.input_source == 'native_zoom': self.finish_contacts()
-                self.native_cancelled = False
-            elif gesture == Qt.NativeGestureType.BeginNativeGesture:
-                self.native_cancelled = self.input_arbiter.blocks_native_gesture
-            elif gesture == Qt.NativeGestureType.ZoomNativeGesture:
-                if self.input_arbiter.blocks_native_gesture or self.native_cancelled:
-                    self.native_cancelled = True
-                    event.accept()
-                    return True
-                point = self.point(event)
-                if point is not None:
-                    self.setFocus()
-                    if self.input_source != 'native_zoom' or not self.touch_input.pinching:
-                        if not self.begin_pinch(point, 'native_zoom'):
-                            event.accept()
-                            return True
-                    self.owner.invoke(lambda: self.touch_input.scale_pinch(max(.05, 1 + event.value())), quiet=True)
-                    self.update()
-                elif self.input_source == 'native_zoom':
-                    self.cancel('native_zoom_outside_video')
-            event.accept()
-            return True
-        return super().event(event)
-
-    def mousePressEvent(self, event):
-        if event.button() != Qt.LeftButton:
-            return
-        if event.source() != Qt.MouseEventSource.MouseEventNotSynthesized:
-            event.accept()
-            return
-        if not self.input_arbiter.pointer('down'):
-            event.accept()
-            return
-        self.setFocus()
-        self.owner.cancel_typing()
-        self._cancel_remote('new_mouse_press')
-        point = self.point(event)
-        if point:
-            if event.modifiers() & Qt.AltModifier:
-                self.pressed = self.begin_pinch(point, 'alt_mouse')
-            else:
-                self.pressed = self.owner.invoke(lambda: self.owner.client.touch(0, *point), quiet=True)
-            event.accept()
-        if not self.pressed:
-            self.input_arbiter.cancel()
-
-    def mouseDoubleClickEvent(self, event):
-        self.mousePressEvent(event)
-
-    def mouseMoveEvent(self, event):
-        if self.pressed and self.input_arbiter.pointer('move'):
-            point = self.point(event)
-            if point:
-                if self.input_source == 'alt_mouse':
-                    self.owner.invoke(lambda: self.touch_input.drag_pinch(*point), quiet=True)
-                    self.update()
-                else:
-                    self.owner.invoke(lambda: self.owner.client.touch(2, *point), quiet=True)
-            else:
-                self.cancel('pointer_outside_video')
-
-    def mouseReleaseEvent(self, event):
-        if event.button() != Qt.LeftButton or event.source() != Qt.MouseEventSource.MouseEventNotSynthesized:
-            return
-        accepted = self.input_arbiter.pointer('up')
-        if self.pressed and accepted:
-            if self.input_source == 'alt_mouse':
-                point = self.point(event)
-                if point is None:
-                    self.cancel('release_outside_video')
-                else:
-                    self.owner.invoke(lambda: self.touch_input.drag_pinch(*point), quiet=True)
-                    self.finish_contacts()
-                return
-            point = self.point(event)
-            if point:
-                self.owner.invoke(lambda: self.owner.client.touch(1, *point), quiet=True)
-                self.pressed = False
-            else:
-                self.cancel('release_outside_video')
-
-    def wheelEvent(self, event):
-        if event.modifiers() & (Qt.ControlModifier | Qt.MetaModifier):
-            if self.input_arbiter.blocks_native_gesture:
-                event.accept()
-                return
-            point = self.point(event)
-            if point:
-                self.setFocus()
-                if self.input_source != 'wheel_zoom' or not self.touch_input.pinching:
-                    if not self.begin_pinch(point, 'wheel_zoom'):
-                        event.accept()
-                        return
-                delta = event.angleDelta().y() / 120 if event.angleDelta().y() else event.pixelDelta().y() / 80
-                factor = math.exp(max(-1, min(1, delta * .16)))
-                self.owner.invoke(lambda: self.touch_input.scale_pinch(factor), quiet=True)
-                self.wheel_finish.start(180)
-                self.update()
-            event.accept()
-        else:
-            super().wheelEvent(event)
-
-    def keyPressEvent(self, event):
-        if self.owner.keyboard_event(event):
-            event.accept()
-        else:
-            super().keyPressEvent(event)
-
-    def inputMethodEvent(self, event):
-        if event.replacementStart() or event.replacementLength():
-            self.owner.show_error('Замена ранее введённого текста через IME недоступна. Используйте выделение и клавишу удаления на устройстве.')
-            event.accept()
-            return
-        if event.commitString():
-            self.owner.send_text(event.commitString())
-        event.accept()
-
-    def inputMethodQuery(self, query):
-        if query == Qt.ImEnabled:
-            return self.owner.keyboard_ready()
-        if query == Qt.ImSurroundingText:
-            return ''  # The desktop cannot read the focused Android editor.
-        return super().inputMethodQuery(query)
-
-    def focusOutEvent(self, event):
-        self.owner.cancel_typing()
-        self.cancel('focus_lost')
-        super().focusOutEvent(event)
-
-    def resizeEvent(self, event):
-        self.cancel('viewport_resize')
-        super().resizeEvent(event)
-
 
 class HeadUnitWindow(QMainWindow):
     claim_waiting = Signal(object, str)
@@ -605,23 +76,32 @@ class HeadUnitWindow(QMainWindow):
         self.gesture_frames = []
         self.gesture_due = 0
         self.audio = DesktopAudioPlayer()
+        self.pending_audio = None
         self.activity = UserInitiatedActivity('HSD HeadUnit projection session')
         self.setWindowTitle(f'HSD HeadUnit Emulator {VERSION}')
-        self.resize(1360, 900)
-        self.setMinimumSize(1060, 680)
+        available = self.screen().availableGeometry()
+        self.setMinimumSize(920, 580)
+        self.resize(min(1360, available.width()-48), min(900, available.height()-72))
         self.theme_variant = 'dark'
-        self.setStyleSheet(stylesheet('dark'))
         icon_path = Path(__file__).parent / 'assets/carlife-icon.png'
         if icon_path.is_file(): self.setWindowIcon(QIcon(str(icon_path)))
         root = QWidget()
         layout = QVBoxLayout(root)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
+        self.build_header(layout, icon_path)
+        self.build_navigation(layout)
+        self.build_workspace(layout)
+        self.build_footer(layout)
+        self.setCentralWidget(root)
+        self.connect_controls()
+
+    def build_header(self, layout, icon_path):
         self.header = QWidget()
         self.header.setObjectName('header')
         head = QVBoxLayout(self.header)
-        head.setContentsMargins(20, 12, 20, 12)
-        head.setSpacing(12)
+        head.setContentsMargins(18, 10, 18, 10)
+        head.setSpacing(10)
         bar = QHBoxLayout()
         head.addLayout(bar)
         bar.setSpacing(10)
@@ -642,7 +122,7 @@ class HeadUnitWindow(QMainWindow):
         bar.addStretch()
         self.units = {}
         self.unit_list = ChoiceBox()
-        self.unit_list.setMinimumWidth(178)
+        self.unit_list.setMinimumWidth(152)
         self.unit_list.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.unit_list.setAccessibleName('Сохранённые головные устройства')
         self.unit_list.addItem('Свой набор', None)
@@ -664,24 +144,25 @@ class HeadUnitWindow(QMainWindow):
         self.family.setToolTip('Протокол проекции телефона')
         bar.addWidget(self.family)
         self.transport = ChoiceBox()
-        for text, value in [('USB', 'usb'), ('Wi-Fi', 'wifi'), ('TCP', 'tcp'), ('Демо', 'demo')]:
-            self.transport.addItem(text, value)
-        self.transport.setMinimumWidth(126)
         self.transport.setAccessibleName('Способ подключения')
         self.transport.setToolTip('Способ подключения')
         bar.addWidget(self.transport)
         self.usb_group = QWidget()
         usb_bar = QHBoxLayout(self.usb_group)
         usb_bar.setContentsMargins(0, 0, 0, 0)
+        self.usb_picker = UsbPicker()
         self.usb_devices = ChoiceBox()
-        self.usb_devices.setMinimumWidth(240)
+        self.usb_devices.setAccessibleName('USB-устройство')
+        self.usb_devices.setMinimumWidth(130)
         self.usb_devices.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.usb_devices.setToolTip('Устройство CarLife. При подключении режим AOA включается автоматически.')
         self.usb_devices.activated.connect(self.usb_selection_activated)
+        usb_bar.setSpacing(6)
         usb_bar.addWidget(self.usb_devices, 1)
-        self.scan_button = button('↻', self.refresh_usb)
-        self.scan_button.setFixedWidth(38)
-        self.scan_button.setToolTip('Обновить список USB-устройств')
+        self.usb_filter = button('Все USB', self.show_usb_devices)
+        self.usb_filter.setCheckable(True)
+        self.usb_filter.setToolTip('Показать все USB-устройства, включая нераспознанные телефоны')
+        usb_bar.addWidget(self.usb_filter)
+        self.scan_button = IconButton('refresh', 'Обновить список USB', self.refresh_usb)
         usb_bar.addWidget(self.scan_button)
         bar.addWidget(self.usb_group, 1)
         self.tcp_group = QWidget()
@@ -689,8 +170,10 @@ class HeadUnitWindow(QMainWindow):
         tcp_bar.setContentsMargins(0, 0, 0, 0)
         self.host = QLineEdit('127.0.0.1')
         self.host.setPlaceholderText('IP или имя хоста')
-        self.port = QSpinBox(); self.port.setRange(1, 65535); self.port.setValue(7240)
-        self.port.setFixedWidth(90)
+        self.host.setAccessibleName('Адрес телефона или сервера')
+        self.port = NumberBox(1, 65535, PROFILES['carlife'].tcp_port)
+        self.port.setFixedWidth(96)
+        self.port.setAccessibleName('Порт сервера')
         tcp_bar.addWidget(self.host, 1); tcp_bar.addWidget(self.port)
         bar.addWidget(self.tcp_group, 1)
         self.wifi_group = QWidget()
@@ -713,26 +196,28 @@ class HeadUnitWindow(QMainWindow):
         self.local_group = QWidget()
         local_layout = QHBoxLayout(self.local_group)
         local_layout.setContentsMargins(0, 0, 0, 0)
+        local_layout.setSpacing(6)
         self.local_interface.setMinimumWidth(152)
         self.local_interface.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.listen_port = QSpinBox()
-        self.listen_port.setRange(1, 65535)
+        self.listen_port = NumberBox(1, 65535, PROFILES['aa'].listen_port)
+        self.listen_port.setFixedWidth(94)
         self.listen_port.setToolTip('Порт компьютера')
         self.listen_port.setAccessibleName('Порт компьютера')
         self.peer_ip = QLineEdit()
-        self.peer_ip.setMaximumWidth(170)
+        self.peer_ip.setMaximumWidth(158)
+        self.peer_ip.setAccessibleName('IPv4 отправителя')
         self.peer_ip.setPlaceholderText('IPv4 отправителя')
         local_layout.addWidget(self.local_interface, 1)
         local_layout.addWidget(self.listen_port)
         local_layout.addWidget(self.peer_ip)
-        local_layout.addWidget(button('↻', self.refresh_interfaces))
+        local_layout.addWidget(IconButton('refresh', 'Обновить сетевые интерфейсы', self.refresh_interfaces))
         bar.addWidget(self.local_group, 1)
         self.demo_header = label('Встроенное устройство · без USB', 'muted')
         bar.addWidget(self.demo_header, 1)
         self.connect_button = button('Подключить', self.connect_session, True)
         self.disconnect_button = button('Отключить', self.disconnect_session)
         for action in (self.connect_button, self.disconnect_button):
-            action.setMinimumWidth(150)
+            action.setMinimumWidth(138)
             bar.addWidget(action)
         layout.addWidget(self.header)
         self.wifi_hint = label('Wi-Fi: подключите компьютер и телефон к одной сети или точке доступа телефона. '
@@ -740,11 +225,13 @@ class HeadUnitWindow(QMainWindow):
         self.wifi_hint.setContentsMargins(18, 6, 18, 6)
         layout.addWidget(self.wifi_hint)
 
+    def build_navigation(self, layout):
         navigation = QHBoxLayout()
-        navigation.setContentsMargins(18, 10, 18, 10)
-        navigation.setSpacing(12)
+        navigation.setContentsMargins(12, 6, 18, 6)
+        navigation.setSpacing(8)
         self.tabs = QTabBar()
         self.tabs.setExpanding(False)
+        self.tabs.setUsesScrollButtons(False)
         self.tabs.setDrawBase(False)
         self.tabs.addTab('Экран')
         navigation.addWidget(self.tabs)
@@ -753,14 +240,15 @@ class HeadUnitWindow(QMainWindow):
         navigation.addWidget(self.driver_shortcut)
         self.sound_enabled = CheckBox('Звук')
         self.sound_enabled.setChecked(True)
-        self.sound_enabled.setFixedWidth(80)
+        self.sound_enabled.setFixedWidth(64)
         navigation.addWidget(self.sound_enabled)
         self.header_volume = QSlider(Qt.Horizontal)
         self.header_volume.setRange(0, 100); self.header_volume.setValue(70)
-        self.header_volume.setFixedWidth(90)
+        self.header_volume.setFixedWidth(74)
+        self.header_volume.setAccessibleName('Громкость')
         navigation.addWidget(self.header_volume)
         self.header_volume_label = label('70%', 'muted')
-        self.header_volume_label.setFixedWidth(32)
+        self.header_volume_label.setFixedWidth(38)
         navigation.addWidget(self.header_volume_label)
         layout.addLayout(navigation)
         self.error_label = label('', 'error', True)
@@ -768,39 +256,47 @@ class HeadUnitWindow(QMainWindow):
         self.error_label.hide()
         layout.addWidget(self.error_label)
 
+    def build_workspace(self, layout):
         self.body = QStackedWidget()
         self.splitter = QSplitter()
+        self.splitter.setChildrenCollapsible(False)
         stage = QWidget()
         stage_layout = QVBoxLayout(stage)
-        stage_layout.setContentsMargins(24, 8, 24, 16)
-        stage_layout.setSpacing(12)
+        stage_layout.setContentsMargins(18, 6, 18, 10)
+        stage_layout.setSpacing(10)
         self.video = VideoSurface(self)
         self.video.setObjectName('video')
         stage_layout.addWidget(self.video, 1)
         controls = QHBoxLayout()
+        controls.setSpacing(6)
         self.stream_buttons = []
-        for text, action in [('⌂  Домой','home'), ('←  Назад','back'), ('◀◀','previous'), ('▶','play'), ('■','stop'), ('▶▶','next')]:
-            b = button(text, lambda checked=False, a=action: self.control(a))
-            b.setToolTip({'play':'Воспроизведение','stop':'Остановка','previous':'Предыдущий трек','next':'Следующий трек'}.get(action, text))
-            b.setProperty('hardKey', action)
-            controls.addWidget(b)
-            self.stream_buttons.append(b)
+        for action, title in [('home', 'Домой'), ('back', 'Назад'), ('previous', 'Предыдущий трек'),
+                              ('play', 'Воспроизвести'), ('stop', 'Остановить'), ('next', 'Следующий трек')]:
+            control = IconButton(action, title, lambda checked=False, a=action: self.control(a))
+            control.setProperty('hardKey', action)
+            controls.addWidget(control)
+            self.stream_buttons.append(control)
         controls.addStretch()
-        self.pause_button = button('Пауза видео', self.toggle_pause)
-        controls.addWidget(self.pause_button)
-        controls.addWidget(button('Снимок', self.screenshot))
-        controls.addWidget(button('⛶', self.fullscreen))
+        self.pause_button = IconButton('pause', 'Пауза видео', self.toggle_pause)
+        self.snapshot_button = IconButton('camera', 'Сохранить снимок', self.screenshot)
+        self.fullscreen_button = IconButton('full', 'Полный экран', self.fullscreen)
+        for action in (self.pause_button, self.snapshot_button, self.fullscreen_button):
+            controls.addWidget(action)
         stage_layout.addLayout(controls)
         self.stats = label('Подключите устройство в верхней панели', 'muted')
         self.stats.setAlignment(Qt.AlignCenter)
+        self.stats.setMinimumWidth(0)
+        self.stats.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         stage_layout.addWidget(self.stats)
         self.splitter.addWidget(stage)
         self.inspector = QStackedWidget()
         self.inspector.setObjectName('inspector')
-        self.inspector.setMinimumWidth(325)
+        self.inspector.setMinimumWidth(332)
         self.inspector.setMaximumWidth(420)
         self.splitter.addWidget(self.inspector)
-        self.splitter.setSizes([1000, 340])
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 0)
+        self.splitter.setSizes([1000, 362])
         self.hud_tab()
         self.display_tab()
         self.input_tab()
@@ -827,6 +323,8 @@ class HeadUnitWindow(QMainWindow):
         self.diagnostics = diagnostics
         self.tabs.addTab('Диагностика')
         layout.addWidget(self.body, 1)
+
+    def build_footer(self, layout):
         self.state = label('●  Отключено', 'footer')
         footer = QHBoxLayout()
         footer.setContentsMargins(0, 0, 18, 0)
@@ -842,7 +340,8 @@ class HeadUnitWindow(QMainWindow):
         self.theme.setAccessibleName('Тема приложения')
         footer.addWidget(self.theme)
         layout.addLayout(footer)
-        self.setCentralWidget(root)
+
+    def connect_controls(self):
         self.frame_wake = FrameWake(self.refresh_frame, self)
         self.tabs.currentChanged.connect(self.tab_changed)
         self.family.currentIndexChanged.connect(self.family_changed)
@@ -855,6 +354,12 @@ class HeadUnitWindow(QMainWindow):
         QApplication.instance().styleHints().colorSchemeChanged.connect(self.apply_theme)
         self.setup_menu()
         self.last_endpoint = None
+        self.endpoint_ports = {}
+        self.last_modes = {}
+        self.carlife_touch = None
+        self.requested_address = None
+        self.restoring_unit = False
+        self.family_changed()
         self.saved_output = None
         self.refresh_interfaces()
         self.load_settings()
@@ -907,14 +412,16 @@ class HeadUnitWindow(QMainWindow):
     def preview_demo(self):
         if self.client or self.busy or self.closing:
             return
-        self.before_demo = self.unit_settings(), self.unit_list.currentData()
         self.tabs.setCurrentIndex(0)
         self.start_cluster_demo()
 
     def start_cluster_demo(self):
         if self.closing or self.busy or self.client:
             return
+        if self.transport.currentData() != 'demo':
+            self.before_demo = self.unit_settings(), self.unit_list.currentData()
         self.family.setCurrentIndex(self.family.findData('carlife'))
+        self.protocol_profile.setCurrentIndex(self.protocol_profile.findData(DESKTOP_PROFILE))
         self.transport.setCurrentIndex(self.transport.findData('demo'))
         self.connect_session()
 
@@ -940,8 +447,12 @@ class HeadUnitWindow(QMainWindow):
         self.hud_tab_index = self.tabs.count() - 1
         self.cluster = ClusterPage(self.start_cluster_demo)
         layout.addWidget(self.cluster)
+        self.hud_hint = label('Подсказки навигации и музыка на приборке доступны в CarLife. '
+                              'Для проверки без телефона запустите демо.', 'notice', True)
+        layout.addWidget(self.hud_hint)
         protocol_box = self.carlife_options = QGroupBox('Протокол CarLife')
         form = QFormLayout(protocol_box)
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         self.protocol_profile = ChoiceBox()
         self.protocol_profile.addItem('CarLife 2.0 · Honda', DESKTOP_PROFILE)
@@ -1025,15 +536,15 @@ class HeadUnitWindow(QMainWindow):
         self.presets = presets
         layout.addWidget(presets)
         form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
-        self.width = QSpinBox(); self.width.setRange(160,4096); self.width.setSingleStep(2); self.width.setValue(1280)
-        self.height = QSpinBox(); self.height.setRange(120,4096); self.height.setSingleStep(2); self.height.setValue(720)
-        self.fps = QSpinBox(); self.fps.setRange(1,60); self.fps.setValue(30)
-        form.addRow('Ширина, px', self.width); form.addRow('Высота, px', self.height); form.addRow('Частота, fps', self.fps)
-        self.dpi = QSpinBox()
-        self.dpi.setRange(80, 640)
-        self.dpi.setValue(160)
-        self.dpi.setSingleStep(10)
+        self.width = NumberBox(160, 4096, 1280, 2)
+        self.height = NumberBox(120, 4096, 720, 2)
+        self.fps = NumberBox(1, 60, 30)
+        self.dpi = NumberBox(80, 640, 160, 10)
+        form.addRow('Ширина, px', self.width)
+        form.addRow('Высота, px', self.height)
+        form.addRow('Частота, fps', self.fps)
         form.addRow('Плотность, DPI', self.dpi)
         self.display_form = form
         layout.addLayout(form)
@@ -1050,6 +561,7 @@ class HeadUnitWindow(QMainWindow):
         layout.addWidget(self.demo_group)
         box = QGroupBox('Отображение')
         form = QFormLayout(box)
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         self.fit = ChoiceBox(); self.fit.addItem('Вписать целиком', 'fit'); self.fit.addItem('Заполнить с обрезкой', 'crop')
         self.rotation = ChoiceBox()
@@ -1079,6 +591,14 @@ class HeadUnitWindow(QMainWindow):
 
     def input_tab(self):
         layout = self.tab('Ввод')
+        self.touch_hint = label('', 'notice', True)
+        layout.addWidget(self.touch_hint)
+        self.keyboard_controls = QWidget()
+        layout.addWidget(self.keyboard_controls)
+        layout.addStretch()
+        layout = QVBoxLayout(self.keyboard_controls)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
         layout.addWidget(label('Клавиатура и текст', 'brand'))
         self.hid_enabled = CheckBox('Клавиатура по USB')
         self.hid_enabled.setChecked(True)
@@ -1225,10 +745,25 @@ class HeadUnitWindow(QMainWindow):
         layout.addStretch()
 
     def setup_menu(self):
-        menu = self.menuBar().addMenu('Сессия')
-        for text, shortcut, fn in [('Подключить','Ctrl+Return',self.connect_session),('Отключить','Ctrl+D',self.disconnect_session),('Сохранить снимок','Ctrl+S',self.screenshot),('Полный экран','Ctrl+Meta+F',self.fullscreen)]:
-            action = QAction(text, self); action.setShortcut(QKeySequence(shortcut)); action.triggered.connect(fn); menu.addAction(action)
-        quit_action = QAction('Завершить',self); quit_action.setShortcut(QKeySequence.Quit); quit_action.triggered.connect(self.close); menu.addAction(quit_action)
+        session = self.menuBar().addMenu('Сессия')
+        self.connect_action = session.addAction('Подключить', self.connect_session, QKeySequence('Ctrl+Return'))
+        self.disconnect_action = session.addAction('Отключить', self.disconnect_session, QKeySequence('Ctrl+D'))
+        self.demo_action = session.addAction('Демо без телефона', self.preview_demo)
+        session.addSeparator()
+        self.snapshot_action = session.addAction('Сохранить снимок', self.screenshot, QKeySequence('Ctrl+S'))
+        session.addAction('Экспорт отчёта…', self.export_report)
+        session.addSeparator()
+        session.addAction('Завершить', self.close, QKeySequence.Quit)
+        view = self.menuBar().addMenu('Вид')
+        for index in range(self.tabs.count()):
+            view.addAction(self.tabs.tabText(index), partial(self.tabs.setCurrentIndex, index))
+        view.addSeparator()
+        view.addAction('Полный экран', self.fullscreen, QKeySequence.StandardKey.FullScreen)
+
+    def update_snapshot_action(self):
+        ready = self.client is not None and self.video.image is not None and not self.busy
+        self.snapshot_button.setEnabled(ready)
+        self.snapshot_action.setEnabled(ready)
 
     def log_event(self, text):
         self.log.appendPlainText(f'{datetime.now().strftime("%H:%M:%S")}  {text}')
@@ -1240,7 +775,7 @@ class HeadUnitWindow(QMainWindow):
 
     def show_claim_wait(self, attempt, owner):
         if attempt is self.usb_connect_cancel and not attempt.is_set():
-            message = _owner_hint(owner) + ' Ожидаю освобождения интерфейса…'
+            message = owner_hint(owner) + ' Ожидаю освобождения интерфейса…'
             self.error_label.setText(message)
             self.error_label.show()
             self.state.setText('●  Ожидание USB')
@@ -1261,30 +796,55 @@ class HeadUnitWindow(QMainWindow):
         self.pending.append((self.executor.submit(work), done, on_error))
 
     def refresh_interfaces(self):
-        previous = self.local_interface.currentData()
-        self.local_interface.clear()
+        previous = self.local_interface.currentData() or self.requested_address
         entries = sorted(interfaces(), key=lambda row: row[0].startswith('127.'))
-        for address, prefix, name in entries:
-            if 1 <= prefix <= 32:
-                self.local_interface.addItem(f'{name} · {address}', address)
-                self.local_interface.setItemData(self.local_interface.count()-1, prefix, Qt.UserRole+1)
-        if self.local_interface.findData(previous) >= 0:
-            self.local_interface.setCurrentIndex(self.local_interface.findData(previous))
+        with QSignalBlocker(self.local_interface):
+            self.local_interface.clear()
+            for address, prefix, name in entries:
+                if 1 <= prefix <= 32:
+                    self.local_interface.addItem(f'{name} · {address}', address)
+                    self.local_interface.setItemData(self.local_interface.count()-1, prefix, Qt.UserRole+1)
+            self.select_interface(previous)
+
+    def select_interface(self, address):
+        self.requested_address = address
+        if not address:
+            return
+        index = self.local_interface.findData(address)
+        self.local_interface.setPlaceholderText(f'{address} · недоступен')
+        self.local_interface.setCurrentIndex(index)
 
     def family_changed(self):
         family = self.family.currentData()
-        current = self.transport.currentData()
-        labels = {'usb':'USB', 'wifi':'Wi-Fi', 'tcp':'TCP', 'demo':'Демо', 'ncm':'USB NCM', 'listen':'TCP · стенд'}
-        if family == 'aa':
-            labels.update(listen='Wi-Fi · ждать HSD', tcp='Wi-Fi · к телефону')
-        self.transport.blockSignals(True)
-        self.transport.clear()
-        for mode in MODES[family]:
-            self.transport.addItem(labels[mode], mode)
-        if current in MODES[family] and family == 'carlife':
-            self.transport.setCurrentIndex(self.transport.findData(current))
-        self.transport.blockSignals(False)
-        self.carlife_options.setVisible(family == 'carlife')
+        profile = PROFILES[family]
+        if self.last_endpoint:
+            previous_family, previous_mode = self.last_endpoint
+            self.last_modes[previous_family] = previous_mode
+            if previous_family == 'carlife':
+                self.carlife_touch = self.touch_profile.currentData()
+        with QSignalBlocker(self.transport):
+            self.transport.clear()
+            for mode in profile.modes:
+                self.transport.addItem(profile.mode_title(mode), mode)
+            self.transport.setCurrentIndex(self.transport.findData(self.last_modes.get(family, profile.modes[0])))
+        carlife = family == 'carlife'
+        self.carlife_options.setVisible(carlife)
+        self.cluster.setVisible(carlife)
+        self.hud_hint.setVisible(not carlife)
+        self.keyboard_controls.setVisible(carlife)
+        self.touch_hint.setVisible(not carlife)
+        self.touch_hint.setText(f'{profile.title} · ' + ('один указатель.' if profile.contacts == 1 else
+            'до двух касаний. Выберите профиль касаний в параметрах ГУ.') +
+            ' Для текста используйте экранную клавиатуру телефона.')
+        action3 = self.touch_profile.findData('action3-multi')
+        self.touch_profile.model().item(action3).setEnabled(profile.contacts > 2)
+        if carlife and self.carlife_touch:
+            self.touch_profile.setCurrentIndex(self.touch_profile.findData(self.carlife_touch))
+        elif not carlife and self.touch_profile.currentIndex() == action3:
+            self.touch_profile.setCurrentIndex(self.touch_profile.findData('legacy-dual'))
+        longest = max(self.transport.fontMetrics().horizontalAdvance(profile.mode_title(mode))
+                      for mode in profile.modes)
+        self.transport.setMinimumWidth(max(112, longest + 48))
         self.transport_changed()
 
     def transport_changed(self):
@@ -1293,12 +853,13 @@ class HeadUnitWindow(QMainWindow):
         self.usb_group.setVisible(kind == 'usb')
         self.tcp_group.setVisible(kind == 'tcp')
         family = self.family.currentData()
-        listen = family != 'carlife' and kind in ('listen', 'wifi', 'ncm')
+        profile = PROFILES[family]
+        listen = profile.local_mode == kind
         self.local_group.setVisible(listen)
         self.listen_port.setVisible(kind == 'listen')
-        self.peer_ip.setVisible(family == 'carplay')
-        self.display_form.setRowVisible(self.dpi, family in ('aa', 'iccoa'))
-        single = family in ('carplay', 'hicar')
+        self.peer_ip.setVisible(profile.needs_peer)
+        self.display_form.setRowVisible(self.dpi, profile.dpi)
+        single = profile.contacts == 1
         self.touch_label.setText('Касания · один указатель' if single else 'Профиль касаний')
         for widget in (self.touch_profile, self.gesture_hint, self.pinch_in, self.pinch_out):
             widget.setVisible(not single)
@@ -1307,10 +868,13 @@ class HeadUnitWindow(QMainWindow):
         self.fallback.setVisible(family == 'carlife')
         self.wifi_group.setVisible(kind == 'wifi' and family == 'carlife')
         if self.last_endpoint != (family, kind):
+            if self.last_endpoint and self.last_endpoint[1] in ('tcp', 'listen'):
+                previous = self.port if self.last_endpoint[1] == 'tcp' else self.listen_port
+                self.endpoint_ports[self.last_endpoint] = previous.value()
             if kind == 'listen':
-                self.listen_port.setValue({'aa':5288, 'iccoa':57209, 'carplay':7000}[family])
+                self.listen_port.setValue(self.endpoint_ports.get((family, kind), profile.listen_port))
             if kind == 'tcp':
-                self.port.setValue(5277 if family == 'aa' else 7240)
+                self.port.setValue(self.endpoint_ports.get((family, kind), profile.tcp_port))
             self.last_endpoint = (family, kind)
         if kind == 'usb':
             hint = f'Откройте {FAMILIES[family]} в HSD. Выберите телефон и разрешите доступ к USB-аксессуару.'
@@ -1330,12 +894,14 @@ class HeadUnitWindow(QMainWindow):
                 'carplay': 'Стенд AirPlay после iAP2. Выберите адрес компьютера и введите IP отправителя. Обычный HSD требует аппаратный аксессуар.'
             }[family]
         self.wifi_hint.setText(hint)
+        self.update_usb_hint()
+        self.error_label.hide()
         self.wifi_hint.setVisible(not self.client)
         self.connect_button.setText('Запустить демо' if kind == 'demo' else 'Ждать HSD' if kind == 'listen' else 'Подключить')
+        self.connect_action.setText(self.connect_button.text())
         self.audio_hint.setText('В CarbitLink HSD передаёт только изображение. Используйте динамик телефона или Bluetooth.'
-            if family == 'carbit' else 'Для проверки звука включите тестовый тон в параметрах ГУ.'
+            if not profile.projection_audio else 'Для проверки звука включите тестовый тон в параметрах ГУ.'
             if kind == 'demo' else 'Выберите в HSD вывод звука через проекцию и запустите музыку на телефоне.')
-        self.usb_devices.setToolTip(f'Устройство {FAMILIES[family]}. Подключение включает AOA.')
         self.hid_enabled.setEnabled(family == 'carlife')
         self.capture.setEnabled(family == 'carlife')
         self.fallback.setEnabled(family == 'carlife')
@@ -1455,16 +1021,16 @@ class HeadUnitWindow(QMainWindow):
         if self.transport.currentData() == 'demo':
             return 'Нажмите «Запустить демо» для проверки без телефона'
         if self.transport.currentData() == 'usb' and not self.usb_devices.currentData():
-            return 'Подключите телефон кабелем и обновите список USB'
+            return ('Выберите телефон в верхней панели' if self.usb_devices.count() else
+                    'Подключите телефон и обновите список USB')
         return 'Настройте ГУ и нажмите «' + self.connect_button.text() + '»'
 
     def update_preview(self):
         dims = (self.width.value(), self.height.value())
         index = next((i for i in range(self.presets.count())
                       if self.presets.itemData(i) == dims), self.presets.count()-1)
-        self.presets.blockSignals(True)
-        self.presets.setCurrentIndex(index)
-        self.presets.blockSignals(False)
+        with QSignalBlocker(self.presets):
+            self.presets.setCurrentIndex(index)
         family = self.family.currentData()
         if family == 'aa':
             from .aa_receiver import display
@@ -1479,8 +1045,8 @@ class HeadUnitWindow(QMainWindow):
             tip = 'Размер и частота согласуются при подключении. Плотность интерфейса задаётся в HSD.'
         self.mode_info.setText(tip)
         if not self.client:
-            dpi = f'   ·   {self.dpi.value()} DPI' if family in ('aa', 'iccoa') else ''
-            touch = 'Один указатель' if family in ('carplay', 'hicar') else self.touch_profile.currentText()
+            dpi = f'   ·   {self.dpi.value()} DPI' if PROFILES[family].dpi else ''
+            touch = 'Один указатель' if PROFILES[family].contacts == 1 else self.touch_profile.currentText()
             self.stats.setText(f'{dims[0]} × {dims[1]}   ·   {self.fps.value()} кадр/с{dpi}   ·   {touch}')
         self.video.update()
 
@@ -1500,39 +1066,54 @@ class HeadUnitWindow(QMainWindow):
         # same port. Automatic list refreshes must keep the verified serial.
         item = self.usb_devices.itemData(index)
         if item and item.get('serial_sha256'):
-            self.usb_devices.setItemData(index, dict(item, serial_sha256=''))
+            item = dict(item, serial_sha256='')
+            self.usb_devices.setItemData(index, item)
+        self.usb_picker.selected = item
+        self.update_usb_hint()
 
     def refresh_usb(self):
-        if self.busy or self.client: return
+        if self.busy or self.client or self.closing:
+            return
+
         def done(devices):
-            previous = self.usb_devices.currentData() or getattr(self, 'last_usb_selection', None)
-            self.last_usb_selection = previous
-            self.usb_devices.clear()
-            for item in devices:
-                suffix = ' • AOA' if item.get('desktop_supported') else ' • требуется AOA'
-                self.usb_devices.addItem(item['label']+suffix,item['identity'])
-            if not self.usb_devices.count(): self.usb_devices.addItem('USB-устройств не найдено',None)
-            if previous:
-                matched = False
-                for n in range(self.usb_devices.count()):
-                    item = self.usb_devices.itemData(n)
-                    # AOA recovery changes address and VID/PID. Keep the
-                    # operator's physical port selected, never another device
-                    # merely because it sorted first. This only updates the
-                    # picker; the next explicit connect revalidates identity.
-                    if item and (item == previous or (previous.get('ports') and
-                            (item.get('bus'), tuple(item.get('ports', ()))) ==
-                            (previous.get('bus'), tuple(previous['ports'])))):
-                        if previous.get('serial_sha256'):
-                            self.usb_devices.setItemData(n, dict(item, serial_sha256=previous['serial_sha256']))
-                        self.usb_devices.setCurrentIndex(n)
-                        matched = True
-                        break
-                if not matched:
-                    self.usb_devices.insertItem(0, 'Выбранное устройство переподключается • обновите список', None)
-                    self.usb_devices.setCurrentIndex(0)
-            self.log_event(f'USB: устройств {len(devices)}, готовых AOA: {sum(bool(d.get("desktop_supported")) for d in devices)}')
+            self.usb_picker.rows = devices
+            self.show_usb_devices()
+            ready = sum(bool(d.get("desktop_supported")) for d in devices)
+            self.log_event(f'USB: устройств {len(devices)}, готовых AOA: {ready}')
+
         self.submit(list_usb_devices, done)
+
+    def show_usb_devices(self):
+        show_all = self.usb_filter.isChecked()
+        choices, index, hint = self.usb_picker.choices(self.usb_devices.currentData(), show_all)
+        count = len(self.usb_picker.rows)
+        self.usb_devices.setAccessibleDescription('Показаны все USB-устройства.' if show_all else 'Показаны только телефоны.')
+        self.usb_filter.setText('Только телефоны' if show_all else f'Все USB ({count})')
+        self.usb_filter.setToolTip('Скрыть прочие USB-устройства' if show_all else
+            'Показать все USB-устройства, включая нераспознанные телефоны')
+        with QSignalBlocker(self.usb_devices):
+            self.usb_devices.clear()
+            self.usb_devices.empty_text = hint
+            for title, detail, identity in choices:
+                self.usb_devices.addItem(title, identity)
+                self.usb_devices.setItemData(self.usb_devices.count()-1, detail, Qt.ToolTipRole)
+            self.usb_devices.setCurrentIndex(index)
+        self.update_usb_hint()
+        self.video.update()
+
+    def update_usb_hint(self):
+        if self.transport.currentData() != 'usb':
+            return
+        self.usb_devices.setToolTip(self.usb_devices.currentData(Qt.ToolTipRole) or self.usb_devices.empty_text)
+        if self.usb_filter.isChecked():
+            hint = 'Показаны все USB-устройства. Выберите телефон. Подключение может переключить его в режим аксессуара.'
+        elif self.usb_devices.count() and not self.usb_devices.currentData():
+            hint = 'Выберите телефон из списка. Проверьте номер порта перед подключением.'
+        elif not self.usb_devices.currentData():
+            hint = 'Подключите телефон и обновите список. Если телефон не появился, нажмите «Все USB».'
+        else:
+            hint = f'Откройте {self.family.currentText()} в HSD и нажмите «Подключить». Если Android запросит доступ к USB, разрешите его.'
+        self.wifi_hint.setText(hint)
 
     def check_speakers(self):
         self.tone_result.show()
@@ -1553,10 +1134,10 @@ class HeadUnitWindow(QMainWindow):
         QTimer.singleShot(800, self, finish)
 
     def refresh_audio(self):
-        previous = self.output_device.currentData() or self.saved_output
+        previous = self.output_device.currentData() if self.output_device.count() else self.saved_output
         self.output_device.blockSignals(True)
         self.output_device.clear()
-        self.output_device.addItem('Системное устройство по умолчанию', None)
+        self.output_device.addItem('Системный выход', None)
         for item in self.audio.available_outputs():
             self.output_device.addItem(item['name'],item['id'])
         if previous:
@@ -1586,11 +1167,12 @@ class HeadUnitWindow(QMainWindow):
         ident = self.usb_devices.currentData()
         kind = self.transport.currentData()
         if kind == 'usb' and not ident:
-            raise ValueError('Подключите телефон и обновите список USB.')
+            raise ValueError('Выберите телефон и обновите список USB. Если его нет в списке, нажмите «Все USB».')
         if self.width.value() % 2 or self.height.value() % 2:
             raise ValueError('Для H.264 выберите чётные ширину и высоту.')
         family = self.family.currentData()
-        listen = family != 'carlife' and kind in ('listen', 'wifi', 'ncm')
+        profile = PROFILES[family]
+        listen = profile.local_mode == kind
         if listen and not self.local_interface.currentData():
             raise ValueError('Выберите сетевой интерфейс компьютера')
         return DesktopConfig(transport='tcp' if kind == 'demo' else kind,
@@ -1600,12 +1182,13 @@ class HeadUnitWindow(QMainWindow):
             host=self.local_interface.currentData() if listen else self.wifi_host.currentText().strip() if kind == 'wifi' else self.host.text().strip(),
             prefix_length=self.local_interface.currentData(Qt.UserRole+1) if listen else 24,
             port=self.listen_port.value() if kind == 'listen' else 7240 if kind == 'wifi' else self.port.value(),
-            peer_ip=self.peer_ip.text().strip() if family == 'carplay' else None,
+            peer_ip=self.peer_ip.text().strip() if profile.needs_peer else None,
             identity_dir=self.data_dir / 'identity', dpi=self.dpi.value(),
             unit_name=self.unit_name.text().strip() or 'HSD HeadUnit',
             usb_identity=USBIdentity(**{**ident,'ports':tuple(ident['ports'])}) if kind == 'usb' else None,
             width=self.width.value(),height=self.height.value(),fps=self.fps.value(),
-            touch_profile='legacy-single' if family in ('carplay', 'hicar') else self.touch_profile.currentData(),audio_capture=self.capture.isChecked(),
+            touch_profile='legacy-single' if profile.contacts == 1 else self.touch_profile.currentData(),
+            audio_capture=family == 'carlife' and self.capture.isChecked(),
             allow_mode_fallback=self.fallback.isChecked(),aoa_start=kind == 'usb')
 
     def connect_session(self):
@@ -1624,6 +1207,7 @@ class HeadUnitWindow(QMainWindow):
                 self.save_settings()
             except OSError as error:
                 self.show_error(f'Настройки не сохранены: {error}')
+            self.pending_audio = None
             self.audio.reset()
             activity = self.activity.start()
             if activity['status'] == 'failed':
@@ -1656,85 +1240,12 @@ class HeadUnitWindow(QMainWindow):
         self.usb_connect_cancel = cancel
         self.log_event('Подключение…')
         self.state.setText('●  Подключение…')
-        def work():
-            from dataclasses import replace
-            peer = None
-            client = None
-            keyboard = None
-            stage = 'configuration'
-            try:
-                if configuration_error is not None:
-                    raise configuration_error
-                stage = 'create_client'
-                if demo_mode:
-                    peer = DemoPeer(tone=tone, touch_profile=config.touch_profile)
-                    local_config = replace(config, host='127.0.0.1',port=peer.port)
-                else: local_config = config
-                claim_options = {}
-                if cancel is not None:
-                    claim_options.update(cancel=cancel, on_claim_wait=lambda owner: self.claim_waiting.emit(cancel, owner))
-                client = create_client(local_config, output, audio_sink=ingress,
-                                       on_frame_available=self.frame_wake.notify, **claim_options)
-                stage = 'start_client'
-                client.start()
-                stage = 'start_keyboard'
-                if local_config.profile in FAMILIES:
-                    keyboard = HIDKeyboard(unavailable_reason='В этом протоколе эмулятор передаёт касания')
-                else:
-                    keyboard = HIDKeyboard.for_client(client) if hid_enabled else HIDKeyboard(unavailable_reason='USB-клавиатура отключена в настройках')
-                # Optional HID must not issue control requests while Android
-                # is opening the accessory and negotiating the CarLife stream.
-                if not hid_enabled or client.backend != 'DIRECT_USB_AOA':
-                    keyboard.start()
-                return client, peer, keyboard
-            except Exception as error:
-                detail = dict(getattr(error, 'connection_failure', None) or {})
-                if isinstance(error, InterruptedError) and cancel and cancel.is_set():
-                    detail['reason'] = 'cancelled'
-                detail.setdefault('stage', stage)
-                detail.setdefault('selected_identity', selected)
-                detail.setdefault('attempted_identity', None)
-                detail.setdefault('reason', 'usb_error' if isinstance(error, USBError) else 'connection_error')
-                detail['message'] = str(error)
-                for field in ('operation', 'code', 'name'):
-                    detail.setdefault(field, getattr(error, field, None) if isinstance(error, USBError) else None)
-                detail.setdefault('aoa_control_complete', None)  # Unknown unless the transport observed it.
-                cleanup_errors = []
-                report = dict(attempt, state='CONNECTION_FAILED', session_id=client.session_id if client else output.name,
-                              error=str(error) or type(error).__name__, error_type=type(error).__name__, connection_failure=detail,
-                              failed_at=datetime.now(timezone.utc).isoformat(),
-                              elapsed_ms=round((time.monotonic()-started)*1000, 3),
-                              desktop_cleanup_errors=cleanup_errors)
-                def clean(name, fn):
-                    try:
-                        return fn()
-                    except Exception as problem:
-                        cleanup_errors.append(f'{name}: {problem}')
-                if ingress:
-                    clean('Audio input', ingress.close)
-                if keyboard:
-                    stopped = clean('Keyboard', keyboard.close)
-                    if stopped and (stopped.get('worker_alive') or stopped.get('cleanup_errors')):
-                        cleanup_errors.append('Keyboard: ' + str(stopped.get('cleanup_errors') or 'worker did not stop'))
-                if peer:
-                    clean('Demo shutdown', peer.begin_close)
-                if client:
-                    # start() can fail before any worker exists. Its core
-                    # summary must not describe that acquisition as a clean stop.
-                    if client.sock is None and not client.error:
-                        client.error = report['error']
-                        client.session.state = 'ERROR'
-                    clean('Client', client.stop)
-                    report['decoded_frames'] = client.decoded_frames
-                if peer:
-                    clean('Demo', peer.close)
-                clean('Activity', self.activity.close)
-                def save_failure():
-                    output.mkdir(parents=True, exist_ok=True)
-                    (output/'desktop-summary.json').write_text(
-                        json.dumps(report, indent=2, ensure_ascii=False)+'\n', encoding='utf-8')
-                clean('Report', save_failure)
-                raise _ConnectionAttemptFailed(report) from error
+        work = partial(start_session, config, attempt=attempt, started=started, output=output,
+                       configuration_error=configuration_error, ingress=ingress, tone=tone,
+                       hid_enabled=hid_enabled, cancel=cancel, on_claim_wait=partial(self.claim_waiting.emit, cancel),
+                       notify_frame=self.frame_wake.notify, activity=self.activity,
+                       create_client=create_client, make_demo=DemoPeer)
+
         def done(result):
             self.usb_connect_cancel = None
             self.error_label.hide()
@@ -1747,9 +1258,9 @@ class HeadUnitWindow(QMainWindow):
                 usb_info = getattr(self.client.sock, 'evidence', {})
                 identity = usb_info.get('identity')
                 if identity:
+                    self.usb_picker.connected(self.usb_devices.currentData(), identity)
                     self.usb_devices.setItemData(self.usb_devices.currentIndex(), identity)
-                    self.usb_devices.setItemText(self.usb_devices.currentIndex(),
-                        f'{identity["vid"]:04x}:{identity["pid"]:04x} • AOA')
+                    self.show_usb_devices()
                 win = usb_info.get('windows_selection')
                 if win and win.get('verified'):
                     self.log_event(f"WinUSB: выбран интерфейс {win['verified']['number']}, "
@@ -1762,18 +1273,19 @@ class HeadUnitWindow(QMainWindow):
             if self.closing or (cancel and cancel.is_set()): self.disconnect_session()
         def failed(error):
             self.usb_connect_cancel = None
-            if isinstance(error, _ConnectionAttemptFailed):
+            self.restore_before_demo()
+            if isinstance(error, ConnectionAttemptFailed):
                 report = self.last_report = error.report
                 self.history.append({'session_id':report['session_id'], 'error':report['error'], 'demo':report['demo']})
                 detail = report['connection_failure']
                 self.log_event(f"Попытка {report['attempt_id']} • этап: {detail['stage']} • {report['elapsed_ms']:.0f} мс")
                 if kind == 'usb':
-                    self.log_event(f"USB: выбрано {_usb_label(detail['selected_identity'])}; попытка: {_usb_label(detail['attempted_identity'])}")
+                    self.log_event(f"USB: выбрано {usb_label(detail['selected_identity'])}; попытка: {usb_label(detail['attempted_identity'])}")
                     selection = detail.get('windows_selection')
                     if selection and selection.get('target'):
-                        self.log_event(f"Поиск интерфейса 0: {_usb_label(selection['target'])}; результат: {detail.get('selection_reason')}")
+                        self.log_event(f"Поиск интерфейса 0: {usb_label(selection['target'])}; результат: {detail.get('selection_reason')}")
                     if detail.get('observed_identity'):
-                        self.log_event(f"Теперь на порту: {_usb_label(detail['observed_identity'])}")
+                        self.log_event(f"Теперь на порту: {usb_label(detail['observed_identity'])}")
                 self.log_event(f"Причина: {report['error']} (код: {detail.get('code')})" if detail.get('code') is not None
                                else f"Причина: {report['error']}")
                 for issue in report['desktop_cleanup_errors']:
@@ -1816,45 +1328,15 @@ class HeadUnitWindow(QMainWindow):
         client, peer, keyboard = self.client, self.demo, self.keyboard
         self.video.cancel('disconnect')
         self.gesture_frames.clear()
-        playback = self.audio.snapshot()
         if self.ingress:
             self.ingress.close()
+        self.pending_audio = None
+        self.sound_summary.clear()
+        playback = self.audio.snapshot()
         self.audio.reset()
         self.state.setText('●  Отключение…')
-        def work():
-            cleanup_errors = []
-            if keyboard:
-                try:
-                    stopped_keyboard = keyboard.close()
-                    if stopped_keyboard.get('worker_alive') or stopped_keyboard.get('cleanup_errors'):
-                        cleanup_errors.append('Keyboard: ' + str(stopped_keyboard.get('cleanup_errors') or 'worker did not stop'))
-                except Exception as error:
-                    cleanup_errors.append(f'Keyboard stop: {error}')
-            try:
-                if peer: peer.begin_close()
-                client.stop()
-            except Exception as error:
-                cleanup_errors.append(f'Stop: {error}')
-            finally:
-                try:
-                    if peer: peer.close()
-                finally:
-                    self.activity.close()
-            try:
-                report = client.summary()
-            except Exception as error:
-                cleanup_errors.append(f'Summary: {error}')
-                report = {'session_id':client.session_id,'error':client.error,
-                          'decoded_frames':client.decoded_frames,'state':client.session.state}
-            report.update(desktop_audio=playback, demo=peer is not None, demo_error=peer.error if peer else None,
-                          frame_wake=self.frame_wake.snapshot(), macos_activity=self.activity.snapshot(),
-                          keyboard=keyboard.snapshot() if keyboard else None)
-            report['desktop_cleanup_errors'] = cleanup_errors
-            try:
-                (client.output_dir/'desktop-summary.json').write_text(json.dumps(report,indent=2,ensure_ascii=False)+'\n', encoding='utf-8')
-            except Exception as error:
-                cleanup_errors.append(f'Report: {error}')
-            return report
+        work = partial(stop_session, client, peer, keyboard, playback, self.activity, self.frame_wake)
+
         def done(report):
             self.last_report = report
             self.history.append({'session_id':report['session_id'],'error':report['error'],'demo':report['demo']})
@@ -1865,17 +1347,13 @@ class HeadUnitWindow(QMainWindow):
             self.keyboard_start_requested = False
             self.last_keyboard_status = None
             self.update_keyboard_status()
-            self.activity.close()
             self.ingress = None
             self.video.clear()
             self.state.setText('●  Отключено')
-            if self.before_demo and peer and not after:
-                settings, name = self.before_demo
-                self.before_demo = None
-                self.apply_settings(settings)
-                self.list_units(name)
+            if peer and not after:
+                self.restore_before_demo()
             self.update_preview()
-            self.log_event(f'Отключено. Кадров: {report["decoded_frames"]}; отчёт сохранён.')
+            self.log_event(f'Отключено. Кадров: {report["decoded_frames"]}.')
             if report['error']:
                 usb = report.get('transport') or {}
                 if isinstance(usb, dict) and usb.get('first_handshake_write_timeout') and usb.get('entry') == 'ALREADY_ACCESSORY':
@@ -1887,7 +1365,7 @@ class HeadUnitWindow(QMainWindow):
             if report.get('desktop_cleanup_errors'):
                 self.show_error('; '.join(report['desktop_cleanup_errors']))
             if after: after()
-            elif report['error'] and client.backend == 'DIRECT_USB_AOA' and not self.closing:
+            elif not peer and self.transport.currentData() == 'usb' and not self.closing:
                 self.refresh_usb()
             elif self.closing: self.close()
         self.submit(work,done)
@@ -1968,6 +1446,7 @@ class HeadUnitWindow(QMainWindow):
         self.reconnect_button.setEnabled(not self.busy)
         self.apply_button.setEnabled(not self.busy)
         self.scan_button.setEnabled(not connected and not self.busy)
+        self.usb_filter.setEnabled(not connected and not self.busy)
         if hasattr(self, 'driver_button'):
             self.driver_button.setEnabled(not connected and not self.busy and not self.closing)
         for widget in (self.family, self.local_group, self.transport, self.usb_devices, self.host, self.port, self.wifi_host,
@@ -1976,11 +1455,20 @@ class HeadUnitWindow(QMainWindow):
             widget.setEnabled(not connected and not self.busy)
         if self.family.currentData() != 'carlife':
             self.hid_enabled.setEnabled(False)
-        if self.family.currentData() in ('hicar', 'carplay'):
+        if PROFILES[self.family.currentData()].contacts == 1:
             self.touch_profile.setEnabled(False)
         self.reset_button.setEnabled(bool(streaming and hasattr(self.client, 'reset')))
         self.pause_button.setEnabled(bool(connected and hasattr(self.client, 'pause') and not self.busy and self.client.session.state in ('STREAMING','PAUSED')))
-        self.pause_button.setText('Продолжить видео' if connected and self.client.session.state == 'PAUSED' else 'Пауза видео')
+        if connected and self.client.session.state == 'PAUSED':
+            self.pause_button.set_symbol('play', 'Продолжить видео')
+        else:
+            self.pause_button.set_symbol('pause', 'Пауза видео')
+        self.update_snapshot_action()
+        self.connect_action.setText(self.connect_button.text())
+        self.connect_action.setEnabled(self.connect_button.isEnabled() and not connected and not self.closing)
+        self.disconnect_action.setText(self.disconnect_button.text())
+        self.disconnect_action.setEnabled(self.disconnect_button.isEnabled())
+        self.demo_action.setEnabled(self.demo_button.isEnabled())
         for b in self.stream_buttons:
             available = getattr(self.client, 'hard_keys', None)
             b.setEnabled(bool(streaming and (available is None or b.property('hardKey') in available)))
@@ -1998,9 +1486,12 @@ class HeadUnitWindow(QMainWindow):
                 self.video.index = index
                 self.video.generation = record['generation'] if record else -1
                 self.video.image = QImage(pixels,w,h,stride,QImage.Format_RGB888).copy()
+                if not self.snapshot_button.isEnabled():
+                    self.update_snapshot_action()
                 self.video.update()
             if self.video.generation != client.decoder_generation and self.video.image is not None:
                 self.video.clear()
+                self.update_snapshot_action()
 
     def tick(self):
         if self.keyboard_start_future and self.keyboard_start_future.done():
@@ -2040,7 +1531,6 @@ class HeadUnitWindow(QMainWindow):
                     self.notice.setText(client.detail)
                 if state == 'STREAMING':
                     requested = client.session.requested
-                    accepted = client.session.accepted or {}
                     self.notice.setText(('ДЕМО • ' if self.demo else FAMILIES[self.family.currentData()] + ' • ') +
                         f'запрос {requested["width"]} × {requested["height"]} / {requested["fps"]} fps → '
                         f'MD {client.session.width} × {client.session.height} / {client.session.fps} fps • мышь управляет экраном')
@@ -2048,7 +1538,6 @@ class HeadUnitWindow(QMainWindow):
                         self.log_event(f'MD предложил {client.session.width}×{client.session.height} / {client.session.fps} fps; принят fallback.')
                 self.refresh_buttons()
             if client.halt.is_set() and not client.stopped:
-                if client.error: self.show_error(client.error)
                 self.disconnect_session()
                 return
             self.start_keyboard_when_ready()
@@ -2057,106 +1546,67 @@ class HeadUnitWindow(QMainWindow):
                 f = self.gesture_frames.pop(0)
                 if not self.invoke(lambda: client.send_touch_frame(f),quiet=True): self.gesture_frames.clear()
                 self.gesture_due = time.monotonic()+.04
-        if time.monotonic() - self.metrics_time > .5:
-            self.metrics_time = time.monotonic()
-            if self.tabs.currentIndex() == self.hud_tab_index:
-                self.refresh_cluster()
-            self.update_keyboard_status()
-            audio = self.audio.snapshot()
-            lanes = audio.get('lanes',{})
-            descriptions = []
-            for name, lane in lanes.items():
-                error = lane.get('output_error') or lane.get('last_error')
-                fmt = lane.get('format') or {}
-                target = lane.get('output_format') or {}
-                title = {'MEDIA':'Музыка', 'TTS':'Навигация', 'VR':'Голос и тест'}.get(name, name)
-                if error:
-                    state = 'ошибка вывода'
-                elif lane.get('receiving'):
-                    if not lane.get('signal'):
-                        state = 'приходит тишина'
-                    elif audio.get('muted') or audio.get('volume') == 0:
-                        state = 'звук выключен'
-                    elif lane.get('writing'):
-                        state = 'воспроизводится'
-                    else:
-                        state = 'есть сигнал, ожидание выхода'
-                else:
-                    state = 'пауза' if lane.get('received_bytes') else 'нет данных'
-                line = f'{title}  ·  {state}'
-                if fmt:
-                    line += f'\nВход {fmt["sample_rate"]} Гц × {fmt["channels"]}'
-                if target:
-                    line += f'   →   {target["sample_rate"]} Гц × {target["channels"]}'
-                if error:
-                    line += '\n' + str(error)
-                descriptions.append(line)
-            self.audio_status.setText('\n\n'.join(descriptions))
-            summary = ''
-            if client:
-                media = [lanes.get('MEDIA', {}), lanes.get('TTS', {})]
-                if self.family.currentData() == 'carbit':
-                    summary = 'Звук на телефоне или Bluetooth'
-                elif any(l.get('output_error') for l in media):
-                    summary = 'Ошибка звука · проверьте выход'
-                elif audio.get('muted') or audio.get('volume') == 0:
-                    summary = 'Звук выключен'
-                elif any(l.get('signal') and l.get('writing') for l in media):
-                    summary = 'Звук поступает на выход'
-                elif any(l.get('receiving') and not l.get('signal') for l in media):
-                    summary = 'Телефон передаёт тишину' if not self.demo else 'Демо без звука'
-                elif client.session.state == 'STREAMING':
-                    summary = 'Ожидание звука'
-            self.sound_summary.setText(summary)
-            if client:
-                times = list(client.frame_times)
-                recent = [t for t in times if t >= time.monotonic()-2]
-                fps = (len(recent)-1)/(recent[-1]-recent[0]) if len(recent)>1 else 0
-                self.stats.setText(f'{client.session.width} × {client.session.height}     |     {fps:.1f} fps декодер     |     {client.decoded_frames} кадров     |     ввод: {client.input_packets}')
-        if self.closing and not self.busy and not self.client: self.close()
+        self.refresh_metrics(client)
+        if self.closing and not self.busy and not self.client:
+            self.close()
+
+    def refresh_metrics(self, client):
+        if self.pending_audio is not None and self.pending_audio.done():
+            future, self.pending_audio = self.pending_audio, None
+            try:
+                status, summary = audio_status(future.result(), self.family.currentData(),
+                                               client.session.state if client else None, bool(self.demo))
+                self.audio_status.setText(status)
+                self.sound_summary.setText(summary)
+            except Exception as error:
+                self.audio_status.setText(str(error))
+        now = time.monotonic()
+        if now - self.metrics_time < .5:
+            return
+        self.metrics_time = now
+        if self.tabs.currentIndex() == self.hud_tab_index:
+            self.refresh_cluster()
+        self.update_keyboard_status()
+        if self.pending_audio is None and (client or self.audio_status.isVisible()):
+            self.pending_audio = self.audio.request_snapshot()
+        if client:
+            fps = recent_fps(list(client.frame_times), now)
+            self.stats.setText(f'{client.session.width} × {client.session.height}   ·   {fps:.1f} кадр/с   ·   '
+                               f'Кадров {client.decoded_frames}   ·   Ввод {client.input_packets}')
 
     def load_settings(self):
-        try: saved = json.loads((self.data_dir/'settings.json').read_text(encoding='utf-8'))
-        except (OSError,ValueError): return
-        if not isinstance(saved, dict):
-            return
-        units = saved.get('units', {})
-        if isinstance(units, dict):
-            self.units = {k:v for k,v in units.items() if isinstance(v, dict)}
+        saved, self.units = settings.load(self.data_dir / 'settings.json')
         self.saved_output = saved.get('output_device')
-        self.apply_settings(saved)
+        if saved:
+            self.apply_settings(saved)
         self.list_units(saved.get('current_unit'))
 
     def apply_settings(self, saved):
-        if saved.get('family') in FAMILIES:
-            self.family.setCurrentIndex(self.family.findData(saved['family']))
-        local = self.local_interface.findData(saved.get('local_address'))
-        if local >= 0:
-            self.local_interface.setCurrentIndex(local)
-        if saved.get('profile') in (DESKTOP_PROFILE, *VERSIONS):
-            self.protocol_profile.setCurrentIndex(self.protocol_profile.findData(saved['profile']))
-        self.require_encryption.setChecked(saved.get('require_encryption') is True)
-        for name in ('oem_channel', 'cuid', 'registration_file'):
-            if isinstance(saved.get(name), str):
-                getattr(self, name).setText(saved[name])
-        for name in ('transport','touch_profile','fit','rotation','theme','keyboard_layout'):
-            widget = getattr(self,name)
-            for n in range(widget.count()):
-                if widget.itemData(n) == saved.get(name): widget.setCurrentIndex(n)
-        for name in ('width','height','fps','dpi','listen_port','port','volume'):
-            if isinstance(saved.get(name),int): getattr(self,name).setValue(saved[name])
-        if isinstance(saved.get('host'),str): self.host.setText(saved['host'])
-        if isinstance(saved.get('wifi_host'),str): self.wifi_host.setEditText(saved['wifi_host'])
-        for name in ('unit_name','peer_ip'):
-            if isinstance(saved.get(name),str):
-                getattr(self,name).setText(saved[name])
-        if 'muted' in saved:
-            self.muted.setChecked(saved['muted'] is True)
-        self.hid_enabled.setChecked(saved.get('hid_enabled', True))
-        self.fallback.setChecked(saved.get('fallback',True))
+        self.restoring_unit = True
+        try:
+            for field, attr in [('family', 'family'), ('profile', 'protocol_profile'),
+                                *[(k, k) for k in (*settings.CHOICES, 'theme', 'keyboard_layout')]]:
+                if field in saved:
+                    combo = getattr(self, attr)
+                    index = combo.findData(saved[field])
+                    if index >= 0:
+                        combo.setCurrentIndex(index)
+            if PROFILES[self.family.currentData()].local_mode == self.transport.currentData():
+                self.select_interface(saved.get('local_address'))
+            for field in (*settings.NUMBERS, 'volume'):
+                if field in saved:
+                    getattr(self, field).setValue(saved[field])
+            for field in settings.TEXT:
+                if field in saved:
+                    getattr(self, field).setText(saved[field])
+            if 'wifi_host' in saved:
+                self.wifi_host.setEditText(saved['wifi_host'])
+            for field in (*settings.SWITCHES, 'muted'):
+                if field in saved:
+                    getattr(self, field).setChecked(saved[field])
+        finally:
+            self.restoring_unit = False
         self.update_preview()
-        if saved.get('settings_version', 1) < 2 and saved.get('touch_profile') == 'legacy-single':
-            self.touch_profile.setCurrentIndex(self.touch_profile.findData('legacy-dual'))
 
     def list_units(self, selection):
         self.unit_list.clear()
@@ -2175,23 +1625,23 @@ class HeadUnitWindow(QMainWindow):
 
     def watch_unit_changes(self):
         def changed():
+            if self.restoring_unit:
+                return
             self.unit_list.setCurrentIndex(0)
             self.remove_unit.setEnabled(False)
             self.update_preview()
-        for widget in (self.transport, self.family, self.local_interface, self.protocol_profile,
-                       self.fit, self.rotation, self.touch_profile):
-            widget.currentIndexChanged.connect(changed)
-        for widget in (self.width, self.height, self.fps, self.port, self.listen_port, self.dpi):
-            widget.valueChanged.connect(changed)
-        for widget in (self.host, self.unit_name, self.peer_ip):
-            widget.textChanged.connect(changed)
+
+        for key in ('family', 'local_interface', 'protocol_profile', *settings.CHOICES):
+            getattr(self, key).currentIndexChanged.connect(changed)
+        for key in settings.NUMBERS:
+            getattr(self, key).valueChanged.connect(changed)
+        for key in settings.TEXT:
+            getattr(self, key).textChanged.connect(changed)
+        for key in settings.SWITCHES:
+            getattr(self, key).toggled.connect(changed)
         self.wifi_host.currentTextChanged.connect(changed)
-        self.fallback.toggled.connect(changed)
-        self.hid_enabled.toggled.connect(changed)
+        self.usb_devices.currentIndexChanged.connect(self.update_usb_hint)
         self.usb_devices.currentIndexChanged.connect(lambda _: self.video.update())
-        self.require_encryption.toggled.connect(changed)
-        for widget in (self.cuid, self.oem_channel, self.registration_file):
-            widget.textChanged.connect(changed)
 
     def save_unit(self):
         name, ok = QInputDialog.getText(self, 'Сохранить ГУ', 'Название профиля',
@@ -2214,28 +1664,32 @@ class HeadUnitWindow(QMainWindow):
             self.invoke(self.save_settings, quiet=True)
 
     def unit_settings(self):
-        saved = {name:getattr(self,name).currentData() for name in ('transport','touch_profile','fit','rotation','theme','keyboard_layout')}
-        saved.update(family=self.family.currentData(), local_address=self.local_interface.currentData(),
-                     profile=self.protocol_profile.currentData(), oem_channel=self.oem_channel.text(),
-                     cuid=self.cuid.text(), require_encryption=self.require_encryption.isChecked(),
-                     registration_file=self.registration_file.text())
-        saved['wifi_host'] = self.wifi_host.currentText().strip()
-        saved.update({name:getattr(self,name).value() for name in ('width','height','fps','port','volume')})
-        saved.update(host=self.host.text(), fallback=self.fallback.isChecked(), settings_version=3,
-                     dpi=self.dpi.value(), unit_name=self.unit_name.text(), listen_port=self.listen_port.value(),
-                     peer_ip=self.peer_ip.text(), hid_enabled=self.hid_enabled.isChecked())
-        for key in ('volume','keyboard_layout','theme'):
-            saved.pop(key)
+        saved = dict(family=self.family.currentData(), profile=self.protocol_profile.currentData(),
+                     local_address=self.local_interface.currentData() or self.requested_address, wifi_host=self.wifi_host.currentText().strip(),
+                     settings_version=settings.VERSION)
+        for key in settings.CHOICES:
+            saved[key] = getattr(self, key).currentData()
+        for key in settings.NUMBERS:
+            saved[key] = getattr(self, key).value()
+        for key in settings.TEXT:
+            saved[key] = getattr(self, key).text()
+        for key in settings.SWITCHES:
+            saved[key] = getattr(self, key).isChecked()
         return saved
 
     def save_settings(self):
-        saved = self.unit_settings()
-        saved.update(theme=self.theme.currentData(), keyboard_layout=self.keyboard_layout.currentData(),
+        unit, selection = self.before_demo or (self.unit_settings(), self.unit_list.currentData())
+        saved = dict(unit, theme=self.theme.currentData(), keyboard_layout=self.keyboard_layout.currentData(),
                      volume=self.volume.value(), muted=self.muted.isChecked(), output_device=self.output_device.currentData(),
-                     units=self.units, current_unit=self.unit_list.currentData())
-        temporary = self.data_dir/'settings.json.tmp'
-        temporary.write_text(json.dumps(saved,indent=2,ensure_ascii=False)+'\n', encoding='utf-8')
-        temporary.replace(self.data_dir/'settings.json')
+                     units=self.units, current_unit=selection)
+        settings.save(self.data_dir / 'settings.json', saved)
+
+    def restore_before_demo(self):
+        if self.before_demo:
+            unit, name = self.before_demo
+            self.before_demo = None
+            self.apply_settings(unit)
+            self.list_units(name)
 
     def closeEvent(self, event):
         self.closing = True
@@ -2297,7 +1751,8 @@ def main(argv=None):
         window.family.setCurrentIndex(window.family.findData(arguments.protocol))
     elif arguments.demo or arguments.wifi or arguments.profile or arguments.usb:
         window.family.setCurrentIndex(window.family.findData('carlife'))
-    if arguments.listen and window.family.currentData() not in ('carbit', 'hicar', 'aa', 'iccoa', 'erya'):
+    profile = PROFILES[window.family.currentData()]
+    if arguments.listen and (not profile.local_mode or profile.needs_peer):
         parser.error('--listen needs a receiver with a local network interface')
     if arguments.profile and window.family.currentData() != 'carlife':
         parser.error('--profile selects a CarLife version')
@@ -2314,7 +1769,7 @@ def main(argv=None):
     if arguments.demo or arguments.usb or arguments.wifi or arguments.listen:
         kind = 'demo' if arguments.demo else 'wifi' if arguments.wifi else 'usb'
         if arguments.listen:
-            kind = {'hicar':'ncm','carbit':'wifi','erya':'wifi'}.get(window.family.currentData(), 'listen')
+            kind = profile.local_mode
             pos = window.local_interface.findData(arguments.listen)
             if pos < 0:
                 parser.error('--listen requires a local IPv4 interface')
@@ -2328,6 +1783,8 @@ def main(argv=None):
             if window.busy: QTimer.singleShot(100,connect_when_ready)
             else:
                 if arguments.usb:
+                    window.usb_filter.setChecked(True)
+                    window.show_usb_devices()
                     selected = None
                     for n in range(window.usb_devices.count()):
                         ident = window.usb_devices.itemData(n)

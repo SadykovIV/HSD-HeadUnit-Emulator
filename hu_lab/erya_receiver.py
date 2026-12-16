@@ -67,6 +67,7 @@ class LinkCore:
     async def receive(self):
         chunks = bytearray()
         index = 0
+        previous = None
         while True:
             length, magic, ver, sequence, kind, mode, dst, src, local, remote, count, part = HEADER.unpack(
                 await self.stream.read(HEADER.size))
@@ -74,7 +75,7 @@ class LinkCore:
                     or part != index or len(chunks) + length - 32 > 1048580):
                 raise ValueError("CarAuto · повреждён фрагмент LinkCore")
             identity = (sequence, kind, mode, dst, src, local, remote, count)
-            if index and previous != identity:
+            if previous is not None and previous != identity:
                 raise ValueError("CarAuto · изменён адрес внутри сообщения")
             previous = identity
             chunks += await self.stream.read(length - 32)
