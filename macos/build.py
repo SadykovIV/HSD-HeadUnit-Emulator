@@ -100,6 +100,9 @@ def main() -> int:
     assets = build_root / "assets"
     assets.mkdir(parents=True, exist_ok=True)
     make_icon(assets / "HeadUnit.icns")
+    # The Windows builder imports this file for make_icon only.
+    from build_carplay import build as build_carplay
+    build_carplay(assets)
     # Do not retain files removed from a dependency's license set on later builds.
     if (assets / "licenses").exists():
         shutil.rmtree(assets / "licenses")
@@ -112,7 +115,8 @@ def main() -> int:
         "minimum_macos": "determined from bundled binaries", "python": platform.python_version(),
         "built_utc": datetime.now(timezone.utc).isoformat(), "dependencies": versions,
         "source_sha256": {str(path.relative_to(PROJECT)): hashlib.sha256(path.read_bytes()).hexdigest()
-                          for path in sorted([*(PROJECT / "hu_lab").rglob("*.py"),
+                          for path in sorted([PROJECT / "macos/carplay_window.m",
+                                             *(PROJECT / "hu_lab").rglob("*.py"),
                                              *(PROJECT / "hu_lab" / "assets").glob("*")]) if path.is_file()},
     }, indent=2) + "\n")
     environment = dict(os.environ, CARLIFE_BUILD_ASSETS=str(assets),

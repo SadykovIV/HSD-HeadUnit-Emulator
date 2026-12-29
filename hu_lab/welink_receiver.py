@@ -59,7 +59,7 @@ async def run(client):
     async def receive():
         nonlocal ready
         while True:
-            async with asyncio.timeout(15):
+            async with asyncio.timeout(15 if ready else 25):
                 magic, kind, ext, size = HEADER.unpack(await bulk.read(8))
                 if magic != b"WL" or ext > size or size > 2*1024*1024:
                     raise ValueError("Неверный заголовок WeLink")
@@ -84,10 +84,21 @@ async def run(client):
             elif kind == 6 and ready:
                 client.video(body)
             elif kind == 17 and ready:
+                # HSD sends onMusicInfo (11) in the same envelope as PCM (10),
+                # sometimes before the very first AVC frame.
+                if len(body) < 24:
+                    raise ValueError("Короткий пакет WeLink Audio")
                 magic, cmd, src, _, _, _, size = AUDIO.unpack_from(body)
+                if magic != 0x55aa or size != len(body) - AUDIO.size:
+                    raise ValueError("Неверный заголовок WeLink Audio")
+                if cmd == 11:
+                    text, cover = struct.unpack_from("<II", body, AUDIO.size)
+                    if text + cover != size - 8 or cover > 512 * 1024:
+                        raise ValueError("Неверный размер метаданных WeLink")
+                    continue
                 play, series, channels, bits, rate = struct.unpack_from("<BBBBI", body, 16)
                 pcm = body[24:]
-                if (magic != 0x55aa or cmd != 10 or src > 5 or size != len(body)-16 or play or series > 2
+                if (cmd != 10 or src > 5 or play or series > 2
                         or channels not in (1, 2) or bits != 16 or not 8000 <= rate <= 96000 or len(pcm) % (channels*2)):
                     raise ValueError("Неверные параметры WeLink PCM")
                 client.pcm(pcm, rate, channels, TTS if src == 0 else MEDIA)

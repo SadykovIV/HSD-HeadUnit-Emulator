@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.0](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/tag/v0.8.0) · 29 December 2026
+
+- Android Auto can show a second video stream with the map on the instrument cluster. The HUD shows turn arrows and distance for Android Auto and CarLife. Both windows can stay open independently.
+- Choose one of nine cluster resolutions or enter a custom width and height in **Приборка и HUD**. Each head unit profile saves its own size. The command line also accepts `--aa-cluster 1024x600`.
+- Improved USB connection setup for WeLink A1, ICCOA Carlink and Car-Link (CarAuto). Android Auto now shows the head unit certificate fingerprint in **Диагностика**.
+- On macOS, the experimental **CarPlay → iPhone · USB** mode displays one Apple simulator window inside HSD. It supports clicks, drags and cropping. Apple handles USB and audio. We tested the window integration with a local AppKit application. A physical iPhone session is still unverified.
+- Added separate listener port settings for the CarPlay AirPlay bench and the `--listen-port` option for Android Auto, ICCOA and AirPlay. The Android accessory picker excludes Apple devices.
+
 ## [0.7.1](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/tag/v0.7.1) · 16 December 2026
 
 - The USB list shows recognized phones and Android accessories by default. A single phone is preselected. Use **«Все USB»** to choose any device by name, USB ID and port. Unplugging a phone leaves other devices unselected.

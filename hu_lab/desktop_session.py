@@ -46,6 +46,8 @@ def _identity(value):
 
 
 def _require_physical_identity(identity):
+    if identity.vid == 0x05ac:
+        raise DesktopConnectionError("Для iPhone выберите CarPlay → iPhone · USB на Mac. Apple не поддерживает Android AOA.")
     if not identity.ports or not all(type(p) is int and 1 <= p <= 255 for p in identity.ports):
         raise DesktopConnectionError("The USB device has no usable physical port path; reconnect it and refresh")
     if type(identity.bus) is not int or not 0 <= identity.bus <= 255:
@@ -242,11 +244,12 @@ class DesktopConfig:
     pairing_code: str = ""
     peer_ip: str | None = None
     identity_dir: Path | None = None
+    aa_cluster: str = "off"
 
     def validate(self):
         family = self.profile if self.profile in FAMILIES else "carlife"
         profile = PROFILES[family]
-        if self.transport not in profile.modes or self.transport == "demo":
+        if self.transport not in profile.modes or self.transport in ("demo", "iphone"):
             raise ValueError("Supported connections are native Wi-Fi, a TCP development stream, or USB")
         if type(self.aoa_start) is not bool or (self.aoa_start and self.transport != "usb"):
             raise ValueError("AOA start is an explicit USB-only option")
@@ -279,6 +282,8 @@ class DesktopConfig:
                     raise ValueError("Укажите IPv4-адрес отправителя CarPlay на стенде") from None
         if family == "aa":
             from .aa_receiver import display
+            from .projection_profiles import aa_cluster_layout
+            aa_cluster_layout(self.aa_cluster)
             display(self)
         if self.transport in ("tcp", "wifi", "ncm", "listen"):
             if not isinstance(self.host, str) or not self.host.strip() or any(c.isspace() for c in self.host):

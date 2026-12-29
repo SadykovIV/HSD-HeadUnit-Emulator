@@ -182,8 +182,8 @@ async def run(client):
     if not client.sock:
         return await project(client, await wifi(client))
     mux = AccessoryMux(client.sock)
-    client.stage("WAIT_VERSION", "CarbitLink · открытие трёх каналов USB")
-    await asyncio.wait_for(mux.open(), 10)
+    client.stage("WAIT_VERSION", "CarbitLink · выберите HSD в системном окне USB на телефоне")
+    await asyncio.wait_for(mux.open(), 30)
     channels = {port: Channel(rx, lambda data, p=port: mux.write(p, data)) for port, rx in mux.readers.items()}
     async with asyncio.TaskGroup() as group:
         group.create_task(mux.pump())

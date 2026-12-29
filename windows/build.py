@@ -214,7 +214,6 @@ def compile_launcher(stage, work):
 def compile_driver_setup(stage, work, header_archive, header_record):
     """Link a standalone x64 EXE: never elevate the interpreter or a script."""
     name = "CarLifeWinUsbSetup.exe"
-    include = prepare_native_headers(header_archive, header_record, work / "native-sdk")
     helper = work / "helper"
     helper.mkdir()
     # The only imported DLL at process startup is a Windows KnownDLL. All
@@ -241,12 +240,16 @@ def compile_driver_setup(stage, work, header_archive, header_record):
         '<requestedExecutionLevel level="asInvoker" uiAccess="false"/>'
         '</requestedPrivileges></security></trustInfo></assembly>', encoding="ascii")
     subprocess.run([llvm_tool("llvm-rc"), "/fo", "setup.res", "setup.rc"], cwd=helper, check=True)
-    subprocess.run([llvm_tool("clang"), "--target=x86_64-w64-windows-gnu", "-isystem", str(include),
-                    "-D_WIN32_WINNT=0x0A00", "-O2", "-ffreestanding",
-                    "-fno-builtin", "-fno-stack-protector", "-mno-stack-arg-probe",
-                    "-Werror=implicit-function-declaration", "-Werror=incompatible-pointer-types",
-                    "-c", str(PROJECT / "windows/winusb_setup.c"), "-o", "setup.obj"],
-                   cwd=helper, check=True)
+    # MinGW's configure rejects spaces in srcdir, including the workspace name.
+    # Only the temporary SDK needs a path outside the project.
+    with tempfile.TemporaryDirectory(prefix="hsd-headers-") as sdk:
+        include = prepare_native_headers(header_archive, header_record, Path(sdk))
+        subprocess.run([llvm_tool("clang"), "--target=x86_64-w64-windows-gnu", "-isystem", str(include),
+                        "-D_WIN32_WINNT=0x0A00", "-O2", "-ffreestanding",
+                        "-fno-builtin", "-fno-stack-protector", "-mno-stack-arg-probe",
+                        "-Werror=implicit-function-declaration", "-Werror=incompatible-pointer-types",
+                        "-c", str(PROJECT / "windows/winusb_setup.c"), "-o", "setup.obj"],
+                       cwd=helper, check=True)
     exe = stage / name
     subprocess.run([llvm_tool("lld-link"), "/machine:x64", "/subsystem:windows", "/entry:mainCRTStartup",
                     "/nodefaultlib", "/dynamicbase", "/nxcompat", "/highentropyva", "/timestamp:0",

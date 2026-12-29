@@ -13,7 +13,7 @@ def bundle_check() -> int:
     import av
     import PySide6
     from PySide6 import QtCore, QtGui, QtMultimedia, QtWidgets
-    from hu_lab import audio, client, desktop, desktop_session, h264, protocol
+    from hu_lab import aa_receiver, audio, client, desktop, desktop_session, h264, protocol
     from hu_lab.modern import ContentEncryption
 
     root = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
@@ -22,6 +22,9 @@ def bundle_check() -> int:
     if not library:
         raise RuntimeError("Packaged libusb library is missing")
     ctypes.CDLL(str(library))
+    if sys.platform == "darwin":
+        from hu_lab.macos_carplay import library as carplay_library
+        carplay_library()
     from hu_lab.hicar.receiver import library_path
     hicar = ctypes.CDLL(str(library_path()))
     for symbol in ("carlink_abi_size", "get_instance", "destroy", "start_pake", "authenticate_peer", "receive_data",
@@ -30,6 +33,7 @@ def bundle_check() -> int:
     av.CodecContext.create("aac", "r")
     av.CodecContext.create("h264", "r")
     av.CodecContext.create("libx264", "w")
+    aa_receiver.discovery(desktop_session.DesktopConfig(profile="aa", aa_cluster="1024x600"))
     ContentEncryption().public_key()
 
     def bundle_path(path):

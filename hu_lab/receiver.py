@@ -77,6 +77,47 @@ class Contacts:
         return code, index if code in (5, 6) else 0, points
 
 
+class H264Decoder:
+    """One Annex B stream, with its own parameter sets and reference frames."""
+    def __init__(self, max_size=None):
+        self.max_size = max_size
+        self.started = False
+        self.decoder = av.CodecContext.create("h264", "r")
+        self.decoder.thread_count = 1
+        self.parameter_sets = {}
+
+    def decode(self, data):
+        if not data or len(data) > 8_500_000:
+            raise ValueError("Недопустимый размер кадра H.264")
+        parts = NAL.split(data)
+        if len(parts) < 2 or parts[0]:
+            raise ValueError("Требуется видео H.264 Annex B")
+        units = [p for p in parts[1:] if p]
+        kinds = {p[0] & 31 for p in units}
+        for unit in units:
+            typ = unit[0] & 31
+            if typ in (7, 8):
+                if len(unit) > 65536:
+                    raise ValueError("Слишком большой набор параметров H.264")
+                if typ == 7:
+                    from .h264 import parse_sps
+                    dims = parse_sps(unit[1:])
+                    if max(dims["coded_width"], dims["coded_height"]) > 4096:
+                        raise ValueError("Размер видео больше 4096 пикселей")
+                    if self.max_size and (dims["display_width"] > self.max_size[0] or
+                                          dims["display_height"] > self.max_size[1]):
+                        raise ValueError("Видео превышает размер приборки")
+                self.parameter_sets[typ] = b"\0\0\0\1" + unit
+        if not kinds.intersection((1, 5)) or not self.started and 5 not in kinds:
+            return
+        if 5 in kinds:
+            data = b"".join(self.parameter_sets[k] for k in (7, 8) if k not in kinds and k in self.parameter_sets) + data
+        for frame in self.decoder.decode(av.Packet(data)):
+            rgb = frame.reformat(format="rgb24")
+            self.started = True
+            yield rgb
+
+
 class AACDecoder:
     def __init__(self, client):
         self.client = client
@@ -118,9 +159,11 @@ class ReceiverClient:
         self.stopped = False
         self.loop = self.task = self.thread = self.input_handler = None
         self.request_exit = None
-        self.decoder = av.CodecContext.create("h264", "r")
-        self.decoder.thread_count = 1
-        self.parameter_sets = {}
+        self.cluster_focus_handler = None
+        self.decoder = H264Decoder()
+        if config.profile == "aa":
+            from .aa_cluster import AndroidAutoCluster
+            self.session.cluster = AndroidAutoCluster(config.aa_cluster)
         self.audio_formats = {}
         self.state_since = time.monotonic()
         self.peer = None
@@ -157,6 +200,9 @@ class ReceiverClient:
                     self.session.state = "ERROR"
         finally:
             self.request_exit = None
+            self.cluster_focus_handler = None
+            if self.config.profile == "aa":
+                self.session.cluster.close()
             self.halt.set()
 
     async def _run(self):
@@ -195,12 +241,20 @@ class ReceiverClient:
 
     async def _send_inputs(self):
         while True:
-            events = await self.inputs.get()
-            if self.input_handler:
+            handler, events = await self.inputs.get()
+            if handler:
+                await handler(events)
+            elif self.input_handler:
                 await self.input_handler(events)
                 self.input_packets += 1
 
-    def _enqueue(self, events):
+    def set_cluster_paused(self, paused):
+        handler = self.cluster_focus_handler
+        if handler is None:
+            raise ValueError("Видео приборки пока недоступно")
+        self._enqueue(paused, handler=handler)
+
+    def _enqueue(self, events, *, handler=None):
         if self.session.state != "STREAMING" or self.halt.is_set():
             raise ValueError("Проекция пока не готова к вводу")
         def offer():
@@ -209,34 +263,11 @@ class ReceiverClient:
                 self.session.state = "ERROR"
                 self.task.cancel()
             else:
-                self.inputs.put_nowait(events)
+                self.inputs.put_nowait((handler, events))
         self.loop.call_soon_threadsafe(offer)
 
     def video(self, data):
-        if not data or len(data) > 8_500_000:
-            raise ValueError("Недопустимый размер кадра H.264")
-        parts = NAL.split(data)
-        if len(parts) < 2 or parts[0]:
-            raise ValueError("Требуется видео H.264 Annex B")
-        units = [p for p in parts[1:] if p]
-        kinds = {p[0] & 31 for p in units}
-        for unit in units:
-            typ = unit[0] & 31
-            if typ in (7, 8):
-                if len(unit) > 65536:
-                    raise ValueError("Слишком большой набор параметров H.264")
-                if typ == 7:
-                    from .h264 import parse_sps
-                    dims = parse_sps(unit[1:])
-                    if max(dims["coded_width"], dims["coded_height"]) > 4096:
-                        raise ValueError("Размер видео больше 4096 пикселей")
-                self.parameter_sets[typ] = b"\0\0\0\1" + unit
-        if not kinds.intersection((1, 5)) or not self.decoded_frames and 5 not in kinds:
-            return
-        if 5 in kinds:
-            data = b"".join(self.parameter_sets[k] for k in (7, 8) if k not in kinds and k in self.parameter_sets) + data
-        for frame in self.decoder.decode(av.Packet(data)):
-            rgb = frame.reformat(format="rgb24")
+        for rgb in self.decoder.decode(data):
             plane = rgb.planes[0]
             self.decoded_frames += 1
             index = self.decoded_frames
@@ -352,8 +383,11 @@ class ReceiverClient:
         asyncio.create_task(send_exit())
 
     def summary(self):
-        return dict(session_id=self.session_id, profile=self.config.profile, backend=self.backend,
+        result = dict(session_id=self.session_id, profile=self.config.profile, backend=self.backend,
                     state=self.session.state, stage=self.detail, error=self.error, peer=self.peer,
                     transport=getattr(self.sock, "evidence", None) or self.config.transport,
                     width=self.session.width, height=self.session.height, decoded_frames=self.decoded_frames,
                     input_packets=self.input_packets, audio_bytes=self.audio_bytes)
+        if self.config.profile == "aa":
+            result["cluster"] = self.session.cluster.summary()
+        return result

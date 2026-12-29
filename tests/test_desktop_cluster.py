@@ -168,6 +168,40 @@ class ClusterDisplayTests(unittest.TestCase):
                     self.assertIn('&lt;b&gt;', page.road.toolTip())
                     self.assertFalse(page.grab().isNull())
 
+    def test_hud_only_has_direction_and_distance_even_without_map_video(self):
+        from hu_lab.aa_cluster import AndroidAutoCluster, NAVIGATION, PLAYBACK
+        page = ClusterPage(lambda: None)
+        self.addCleanup(page.close)
+        state = AndroidAutoCluster('off')
+        state.subscription(NAVIGATION, True)
+        state.subscription(PLAYBACK, True)
+        page.refresh(state, demo=False, android_auto=True)
+        page.expand.click()
+        hud = page.hud
+        self.assertTrue(hud.isVisible())
+        self.assertIsNone(hud.icon)
+        blank = hud.grab().toImage()
+        state.consume(NAVIGATION, 0x8003, protobuf(f1=1))
+        state.consume(NAVIGATION, 0x8004, protobuf(f2=2, f3=4))
+        state.consume(NAVIGATION, 0x8005, protobuf(f1=1200))
+        page.refresh(state, demo=False, android_auto=True)
+        self.assertEqual(hud.distance, '1,2 км')
+        right = hud.grab().toImage()
+        self.assertNotEqual(right, blank)
+        state.consume(PLAYBACK, 0x8003, protobuf(f1='Трек', f4=self.cover()))
+        page.refresh(state, demo=False, android_auto=True)
+        self.assertEqual(hud.grab().toImage(), right)
+        state.consume(NAVIGATION, 0x8004, protobuf(f2=1, f3=4))
+        state.consume(NAVIGATION, 0x8005, protobuf(f1=1200))
+        page.refresh(state, demo=False, android_auto=True)
+        self.assertNotEqual(hud.grab().toImage(), right)
+        state.consume(NAVIGATION, 0x8003, protobuf(f1=2))
+        page.refresh(state, demo=False, android_auto=True)
+        self.assertEqual(hud.grab().toImage(), blank)
+        self.assertEqual(page.song.text(), 'Трек')
+        page.refresh(None, demo=False)
+        self.assertFalse(hud.isVisible())
+
     def test_demo_idle_and_subscription_states_clear_hidden_values(self):
         started = []
         page = ClusterPage(lambda: started.append(True))

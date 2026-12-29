@@ -51,6 +51,7 @@ class LinkCore:
         self.decoder = AACDecoder(client)
         self.contacts = Contacts()
         self.starting = False
+        self.outgoing = None
 
     async def write(self, kind, message=None, service=None):
         data = json.dumps(message, separators=(",", ":")).encode() if message is not None else b""
@@ -62,7 +63,17 @@ class LinkCore:
         header = HEADER.pack(len(data) + 32, 65535, 1, self.sequence, kind, 0,
                              self.phone if kind >= 2 else 0, self.device if kind >= 2 else 0,
                              remote, local, 1, 0)
-        await self.stream.write(header + data)
+        if self.outgoing is None:
+            await self.stream.write(header + data)
+        else:
+            try:
+                self.outgoing.put_nowait(header + data)
+            except asyncio.QueueFull:
+                raise ValueError("CarAuto · телефон не успевает принимать команды USB") from None
+
+    async def send_usb(self):
+        while True:
+            await self.stream.write(await self.outgoing.get())
 
     async def receive(self):
         chunks = bytearray()
@@ -160,13 +171,23 @@ class LinkCore:
             await self.write(0)
 
     async def run(self):
-        self.client.stage("WAIT_VERSION", "CarAuto · согласование каналов")
         self.client.input_handler = self.input
-        await self.write(1, dict(businessId=1, deviceId=self.device, deviceName=self.client.config.unit_name))
+        waiting_usb = self.client.sock is not None
+        self.client.stage("WAIT_VERSION", "CarAuto · выберите HSD в системном окне USB на телефоне"
+                          if waiting_usb else "CarAuto · согласование каналов")
         async with asyncio.TaskGroup() as tasks:
+            if waiting_usb:
+                # HSD sends its identity and service list before reading our
+                # replies. Drain IN even while the gadget blocks a write on OUT.
+                self.outgoing = asyncio.Queue(64)
+                tasks.create_task(self.send_usb())
+            await self.write(1, dict(businessId=1, deviceId=self.device, deviceName=self.client.config.unit_name))
             tasks.create_task(self.heartbeat())
             while True:
-                kind, route, data = await asyncio.wait_for(self.receive(), 15)
+                kind, route, data = await asyncio.wait_for(self.receive(), 25 if waiting_usb else 15)
+                if waiting_usb:
+                    self.client.stage("WAIT_VERSION", "CarAuto · согласование каналов")
+                    waiting_usb = False
                 if kind in (1, 2):
                     await self.negotiate(kind, json.loads(data))
                 elif kind == 3:

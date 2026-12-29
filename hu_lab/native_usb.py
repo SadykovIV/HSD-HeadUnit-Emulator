@@ -311,7 +311,10 @@ class USBStream:
         with self.send_lock:
             if self.closed or self.write_failed:
                 raise OSError("Accessory stream closed")
-            deadline = time.monotonic() + 3
+            # Android may show the accessory chooser before the app queues its
+            # first read. Keep later writes bounded and never replay a prefix.
+            first = not self.first_write_complete
+            deadline = time.monotonic() + (20 if first else 3)
             try:
                 for part in parts:
                     if part:
@@ -319,9 +322,12 @@ class USBStream:
                         if remaining <= 0 or self.handle.write(part, remaining) != len(part):
                             raise OSError("Incomplete accessory record")
                         self.tx_bytes += len(part)
-            except Exception:
+                self.first_write_complete = True
+            except Exception as error:
                 self.write_failed = True
                 self.handle.cancel.set()
+                if first and isinstance(error, TimeoutError) and not self.tx_bytes:
+                    raise TimeoutError("Телефон не прочитал первый пакет USB. Разблокируйте телефон, выберите HSD в окне USB и повторите подключение.") from error
                 raise
 
     def shutdown(self, _how=socket.SHUT_RDWR):

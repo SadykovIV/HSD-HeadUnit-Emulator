@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 
-from .projection_profiles import PROFILES
+from .projection_profiles import PROFILES, aa_cluster_layout
 
 VERSION = 3
 CHOICES = ('transport', 'touch_profile', 'fit', 'rotation')
@@ -29,6 +29,13 @@ def normalize(values, *, global_settings=False):
         family = data['family'] = 'carlife'
     if data.get('transport') not in PROFILES[family].modes:
         data.pop('transport', None)
+    if family == 'aa' or 'aa_cluster' in values:
+        mode = values.get('aa_cluster', 'off')
+        try:
+            aa_cluster_layout(mode)
+            data['aa_cluster'] = mode
+        except ValueError:
+            data['aa_cluster'] = 'off'
     if PROFILES[family].contacts < 4 and data.get('touch_profile') == 'action3-multi':
         data['touch_profile'] = 'legacy-dual'
     numeric = NUMBERS + ('rotation', 'settings_version') + (('volume',) if global_settings else ())

@@ -56,7 +56,8 @@ class TestDiscovery(unittest.TestCase):
             dns.read_name(b"\xc0\x00", 0)
 
     def test_profiles_require_their_transports(self):
-        for name, kind in [("welink","wifi"), ("hicar","usb"), ("carbit","tcp")]:
+        for name, kind in [("welink","wifi"), ("hicar","usb"), ("carbit","tcp"),
+                           ("carplay","iphone"), ("carplay","usb")]:
             with self.subTest(name=name), self.assertRaises(ValueError):
                 DesktopConfig(profile=name, transport=kind).validate()
         for name in ACCESSORIES:
@@ -148,10 +149,16 @@ class TestWeLink(unittest.TestCase):
                 extData=dict(state=1, errCode=0, responseCode=0, codecMode=2)))
         reply = self.usb.record(9, json.dumps(answer).encode())
         self.usb.phone.sendall(reply[:5])
-        self.usb.phone.sendall(reply[5:] + self.usb.record(6, keyframe()))
+        # HSD sends album art and track information on the audio lane at startup.
+        metadata = b'{"command":{"method":"onMusicInfo"}}'
+        cover = b"cover"
+        payload = struct.pack("<II", len(metadata), len(cover)) + metadata + cover
+        track = struct.pack("<HHQI", 0x55aa, 11, 0, len(payload)) + payload
+        self.usb.phone.sendall(reply[5:] + self.usb.record(17, track) + self.usb.record(6, keyframe()))
         self.assertEqual(self.usb.get(), (8, b"config 30"))
         self.assertEqual(json.loads(self.usb.get()[1])["command"]["method"], "onHuSourceChange")
         until(lambda:self.client.decoded_frames == 1)
+        self.assertFalse(self.audio)
         samples = b"\x00\x10"*100
         body = struct.pack("<BBBBI", 0, 1, 1, 16, 48000) + samples
         self.usb.phone.sendall(self.usb.record(17, struct.pack("<HHBBHII", 0x55aa,10,0,0,0,0,len(body))+body))
@@ -166,6 +173,15 @@ class TestWeLink(unittest.TestCase):
         frames = [self.usb.get()[1] for _ in range(7)]
         self.assertEqual(frames, [b"motionevent3 40 60 0 down",b"motionevent3 comm",b"motionevent3 150 70 1 down",
                          b"motionevent3 comm",b"motionevent3 40 60 0 move",b"motionevent3 150 70 1 move",b"motionevent3 comm"])
+
+    def test_welink_track_checks_cover_size_even_when_metadata_is_not_displayed(self):
+        answer = dict(moduleName="WeLink_SDK", command=dict(method="responseWeLink",
+                extData=dict(state=1, errCode=0, responseCode=0, codecMode=2)))
+        track = struct.pack("<HHQIII", 0x55aa, 11, 0, 8, 0, 4096)
+        self.usb.phone.sendall(self.usb.record(9, json.dumps(answer).encode()) + self.usb.record(17, track))
+        until(self.client.halt.is_set)
+        self.assertIn("метаданных", self.client.error)
+        self.assertFalse(self.audio)
 
     def test_tls_is_not_acknowledged_as_streaming(self):
         self.usb.phone.sendall(self.usb.record(107,b""))

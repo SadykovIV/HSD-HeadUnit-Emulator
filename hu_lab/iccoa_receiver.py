@@ -146,6 +146,17 @@ class Accessory:
         await self.bulk.write(struct.pack(">II", channel, len(data)), data.ljust(8, b"\0"))
 
     async def pump(self):
+        # HSD can still be writing OPENs while it waits for a reply on another
+        # lane. Android accessory writes may block until the host drains IN.
+        replies = asyncio.Queue(16)
+        async def send_replies():
+            while True:
+                await self.write(1, await replies.get())
+        async with asyncio.TaskGroup() as group:
+            group.create_task(send_replies())
+            await self.receive(replies)
+
+    async def receive(self, replies):
         requested = False
         while True:
             channel, size = struct.unpack(">II", await self.bulk.read(8))
@@ -157,14 +168,14 @@ class Accessory:
                 if port not in CHANNELS or kind != (1 if port in (57219, 57229, 57239) else 2):
                     raise ValueError("ICCOA · неизвестный канал USB")
                 if op == 1 and port not in (57209, 15550):
-                    await self.write(1, struct.pack(">iiBB", port, CHANNELS[port], 2, kind))
+                    await replies.put(struct.pack(">iiBB", port, CHANNELS[port], 2, kind))
                 elif op != 2 or number != CHANNELS[port] or port not in (57209, 15550):
                     raise ValueError("ICCOA · неверный номер канала USB")
                 self.ready.add(port)
                 if not requested and {7236, 4321} <= self.ready:
                     requested = True
                     for target in (57209, 15550):
-                        await self.write(1, struct.pack(">iiBB", target, -1, 1, 2))
+                        await replies.put(struct.pack(">iiBB", target, -1, 1, 2))
             else:
                 port = next((p for p in self.ready if CHANNELS[p] == channel), None)
                 if not port:

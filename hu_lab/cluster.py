@@ -25,7 +25,7 @@ def _subscription(message, ids):
     return Packet(CMD,message,list_body([dict(f1=i) for i in ids]))
 
 
-def _values(data):
+def _values(data, *, first=False):
     """Keep distinct wire types for overloaded field 6. Read one bounded CMD body."""
     if len(data)>65535: raise ProtocolError('cluster command exceeds bound')
     pos=0
@@ -50,7 +50,8 @@ def _values(data):
             if n>len(data)-pos: raise ProtocolError('truncated cluster field')
             value=data[pos:pos+n]; pos+=n
         else: raise ProtocolError('invalid cluster wire type')
-        result[number,wire]=value
+        if not first or (number,wire) not in result:
+            result[number,wire]=value
     raise ProtocolError('too many cluster fields')
 
 
@@ -70,7 +71,8 @@ def _image(f,n):
     return raw if len(raw)<=MAX_ARTWORK_BYTES else b''
 
 
-class ClusterState:
+class ClusterData:
+    """Thread-safe HUD data shared by CarLife and Android Auto."""
     def __init__(self):
         self.lock=threading.RLock()
         self.subscriptions={name:dict(state='idle',module_status=None) for name in MODULES.values()}
@@ -93,6 +95,8 @@ class ClusterState:
             self.revision+=1
             return True
 
+
+class ClusterState(ClusterData):
     def acknowledge(self,payload):
         with self.lock:
             if self.closed or not self.requested: return []

@@ -205,12 +205,14 @@ class DesktopWindowTests(unittest.TestCase):
         w = self.window
         w.family.setCurrentIndex(w.family.findData("aa"))
         w.listen_port.setValue(5289)
+        w.aa_cluster.setCurrentIndex(w.aa_cluster.findData("1280x720"))
         w.dpi.setValue(250)
         w.width.setValue(1920)
         w.unit_name.setText("Моя Honda")
         with patch.object(desktop.QInputDialog, "getText", return_value=("Дом",True)):
             w.save_unit()
         w.family.setCurrentIndex(w.family.findData("welink"))
+        w.aa_cluster.setCurrentIndex(0)
         w.dpi.setValue(120)
         w.width.setValue(800)
         w.volume.setValue(12)
@@ -218,14 +220,171 @@ class DesktopWindowTests(unittest.TestCase):
         w.select_unit(w.unit_list.findData("Дом"))
         self.assertEqual((w.family.currentData(), w.transport.currentData()), ("aa","listen"))
         self.assertEqual((w.dpi.value(), w.width.value(), w.listen_port.value()), (250,1920,5289))
+        self.assertEqual(w.aa_cluster.currentData(), "1280x720")
         self.assertEqual(w.volume.value(), 12)
         w.save_settings()
         w.units.clear()
+        w.aa_cluster.setCurrentIndex(0)
         w.load_settings()
         self.assertEqual(w.unit_list.currentData(), "Дом")
+        self.assertEqual(w.aa_cluster.currentData(), "1280x720")
         with patch.object(desktop.QMessageBox, "question", return_value=desktop.QMessageBox.Yes):
             w.delete_unit()
         self.assertFalse(w.units)
+
+    def test_android_auto_cluster_popup_and_switch_to_carlife(self):
+        from hu_lab.aa_cluster import AndroidAutoCluster, NAVIGATION
+        from hu_lab.protocol import protobuf
+        from tests.test_projection_receivers import keyframe
+        w = self.window
+        w.family.setCurrentIndex(w.family.findData('aa'))
+        w.transport.setCurrentIndex(w.transport.findData('tcp'))
+        w.host.setText('127.0.0.1')
+        w.tabs.setCurrentIndex(w.hud_tab_index)
+        self.assertTrue(w.cluster_video.isVisible())
+        self.assertFalse(w.cluster.demo_button.isVisible())
+        self.assertEqual(w.configuration().aa_cluster, 'off')
+        w.aa_cluster.setCurrentIndex(w.aa_cluster.findData('800x480'))
+        data = AndroidAutoCluster(w.configuration().aa_cluster)
+        data.subscription(NAVIGATION, True)
+        data.consume(NAVIGATION, 0x8003, protobuf(f1=1))
+        data.consume(NAVIGATION, 0x8004, protobuf(f3=12, f5=3))
+        data.consume(NAVIGATION, 0x8005, protobuf(f1=350))
+        w.cluster.refresh(data, demo=False, android_auto=True)
+        self.assertEqual(w.cluster.source.text(), 'Android Auto')
+        self.assertEqual(w.cluster.maneuver.text(), 'Съезд № 3 с круга')
+        data.video.reset(configured=True, session_id=1)
+        data.video.receive(keyframe(800, 480))
+        panel = w.cluster_video
+        panel.refresh(data.video)
+        self.assertTrue(panel.preview.isVisible())
+        self.assertEqual(panel.preview.image.width(), 800)
+        self.assertIsNone(w.video.image)
+        panel.expand.click()
+        w.cluster.expand.click()
+        hud = w.cluster.hud
+        w.tabs.setCurrentIndex(0)
+        self.assertTrue(panel.separate.isVisible())
+        self.assertTrue(hud.isVisible())
+        self.assertEqual(hud.distance, '350 м')
+        self.assertFalse(hud.icon.isNull())
+        self.assertFalse(hud.grab().isNull())
+        self.assertEqual(panel.separate.image.height(), 480)
+        data.video.focus(False, user=True)
+        panel.refresh(data.video)
+        self.assertIsNone(panel.separate.image)
+        self.assertEqual(panel.pause.text(), 'Продолжить')
+        self.assertEqual(hud.distance, '350 м')
+        data.video.focus(True, user=True)
+        data.video.receive(keyframe(800, 480))
+        panel.refresh(data.video)
+        frame = panel.separate.image.cacheKey()
+        data.consume(NAVIGATION, 0x8003, protobuf(f1=2))
+        w.cluster.refresh(data, demo=False, android_auto=True)
+        self.assertEqual(panel.separate.image.cacheKey(), frame)
+        self.assertIsNone(hud.icon)
+        self.assertFalse(hud.distance)
+        self.assertTrue(hud.isVisible())
+        w.family.setCurrentIndex(w.family.findData('carlife'))
+        w.tabs.setCurrentIndex(w.hud_tab_index)
+        self.assertFalse(panel.separate.isVisible())
+        self.assertFalse(hud.isVisible())
+        self.assertFalse(panel.isVisible())
+        self.assertTrue(w.cluster.demo_button.isVisible())
+        self.assertEqual(w.cluster.source.text(), 'Отключено')
+
+    def test_in_session_cluster_choice_is_pending_until_reconnect(self):
+        from hu_lab.aa_cluster import AndroidAutoCluster
+        w = self.window
+        w.family.setCurrentIndex(w.family.findData('aa'))
+        w.transport.setCurrentIndex(w.transport.findData('tcp'))
+        w.host.setText('127.0.0.1')
+        w.tabs.setCurrentIndex(w.hud_tab_index)
+        panel = w.cluster_video
+        main_size = w.width.value(), w.height.value()
+        self.assertEqual(panel.mode.accessibleName(), 'Разрешение приборки')
+        self.assertEqual(panel.mode.count(), 11)
+        current = AndroidAutoCluster('off').video
+        panel.refresh(current)
+        self.assertTrue(panel.mode.isVisible())
+        self.assertFalse(panel.apply_mode.isVisible())
+        panel.mode.setCurrentIndex(panel.mode.findData('1080x1920'))
+        self.assertTrue(panel.apply_mode.isVisible())
+        self.assertIsNone(current.size)
+        self.assertEqual(w.configuration().aa_cluster, '1080x1920')
+        self.assertEqual((w.width.value(), w.height.value()), main_size)
+        with patch.object(w, 'connect_session') as connect:
+            panel.apply_mode.click()
+            connect.assert_called_once_with()
+        panel.refresh(AndroidAutoCluster('1080x1920').video)
+        self.assertFalse(panel.apply_mode.isVisible())
+        panel.mode.setCurrentIndex(0)
+        self.assertTrue(panel.apply_mode.isVisible())
+        panel.refresh(None)
+        self.assertFalse(panel.apply_mode.isVisible())
+
+    def test_custom_cluster_size_round_trip_without_changing_primary(self):
+        w = self.window
+        w.family.setCurrentIndex(w.family.findData("aa"))
+        w.transport.setCurrentIndex(w.transport.findData("tcp"))
+        w.host.setText("127.0.0.1")
+        w.tabs.setCurrentIndex(w.hud_tab_index)
+        panel = w.cluster_video
+        main = w.width.value(), w.height.value()
+        self.assertFalse(panel.dimensions.isVisible())
+        panel.mode.setCurrentIndex(panel.mode.findData("custom"))
+        self.assertTrue(panel.map_width.isVisible() and panel.map_height.isVisible())
+        panel.map_width.setValue(1560)
+        panel.map_height.setValue(540)
+        self.assertEqual(w.configuration().aa_cluster, "1560x540")
+        self.assertIn("1920 × 1080", panel.status.text())
+        with patch.object(desktop.QInputDialog, "getText", return_value=("Карта", True)):
+            w.save_unit()
+        panel.set_mode("off")
+        self.assertFalse(panel.dimensions.isVisible())
+        self.assertEqual(w.configuration().aa_cluster, "off")
+        w.select_unit(w.unit_list.findData("Карта"))
+        self.assertEqual(panel.mode.currentData(), "custom")
+        self.assertEqual((panel.map_width.value(), panel.map_height.value()), (1560, 540))
+        w.save_settings()
+        panel.set_mode("1280x720")
+        self.assertEqual((panel.map_width.value(), panel.map_height.value()), (1280, 720))
+        self.assertIsNone(w.unit_list.currentData())
+        w.load_settings()
+        self.assertEqual(w.configuration().aa_cluster, "1560x540")
+        self.assertEqual(w.unit_list.currentData(), "Карта")
+        panel.map_width.setValue(800)
+        panel.map_height.setValue(480)
+        self.assertEqual(panel.mode.currentData(), "800x480")
+        self.assertEqual((w.width.value(), w.height.value()), main)
+
+    def test_custom_map_invalid_edit_preserves_live_session_and_last_valid_size(self):
+        from hu_lab.aa_cluster import AndroidAutoCluster
+        w = self.window
+        w.family.setCurrentIndex(w.family.findData('aa'))
+        w.transport.setCurrentIndex(w.transport.findData('tcp'))
+        w.host.setText('127.0.0.1')
+        w.tabs.setCurrentIndex(w.hud_tab_index)
+        panel = w.cluster_video
+        video = AndroidAutoCluster("1280x480").video
+        panel.set_mode(video.mode)
+        panel.refresh(video)
+        self.assertFalse(panel.apply_mode.isVisible())
+        panel.map_width.setValue(1235)
+        self.assertTrue(panel.size_error.isVisible())
+        self.assertFalse(panel.apply_mode.isVisible())
+        self.assertEqual(w.unit_settings()['aa_cluster'], '1280x480')
+        with self.assertRaisesRegex(ValueError, 'чётными'):
+            w.configuration()
+        with patch.object(w, 'connect_session') as connect, patch.object(w, 'disconnect_session') as disconnect:
+            w.reconnect_session()
+            connect.assert_not_called()
+            disconnect.assert_not_called()
+        panel.map_width.setValue(1234)
+        self.assertFalse(panel.size_error.isVisible())
+        self.assertTrue(panel.apply_mode.isVisible())
+        self.assertEqual(w.configuration().aa_cluster, "1234x480")
+        self.assertEqual(video.size, (1280, 480))
 
     def test_all_hsd_protocols_have_clear_endpoint_selection(self):
         w = self.window
@@ -244,6 +403,141 @@ class DesktopWindowTests(unittest.TestCase):
                     self.assertEqual((config.host,config.port), ("192.0.2.3",5277))
                 if mode == "listen" and protocol == "aa":
                     self.assertEqual(w.listen_port.value(), 5288)
+
+    def test_carplay_waits_for_a_window_and_does_not_claim_a_usb_stream(self):
+        if 'iphone' not in desktop.MODES['carplay']:
+            self.skipTest("Device Hub requires a Mac")
+        w = self.window
+        hub = Path('/Applications/Xcode.app/Contents/Applications/DeviceHub.app')
+        with patch('hu_lab.desktop_carplay.find_simulator', return_value=hub), \
+                patch('hu_lab.desktop_carplay.permissions', return_value=3), \
+                patch.object(desktop, 'WindowStream') as stream, \
+                patch.object(desktop, 'launch_simulator') as launch, patch.object(desktop, 'create_client') as create:
+            w.family.setCurrentIndex(w.family.findData("carplay"))
+            self.assertEqual(w.transport.currentData(), 'iphone')
+            self.assertTrue(w.iphone_page.isVisible())
+            self.assertFalse(w.local_group.isVisible() or w.video.isVisible() or w.peer_ip.isVisible())
+            self.assertFalse(w.navigation.isVisible())
+            w.connect_action.trigger()
+            self.wait_for(lambda: not w.busy)
+            launch.assert_called_once_with(hub, background=True)
+            create.assert_not_called()
+            self.assertIsNone(w.client)
+            self.assertEqual(w.report()['state'], 'WAITING_WINDOW')
+            self.assertEqual(w.report()['window_frames'], 0)
+            self.assertTrue(w.report()['launched'])
+            w.transport.setCurrentIndex(w.transport.findData('listen'))
+            stream.return_value.close.assert_called_once()
+            self.assertFalse(w.iphone_page.capture_timer.isActive())
+            self.assertTrue(w.navigation.isVisible() and w.peer_ip.isVisible())
+            self.assertTrue(w.video.isVisible())
+            self.assertEqual(w.connect_button.text(), 'Ждать AirPlay')
+            self.assertEqual(w.listen_port.value(), 7000)
+            w.peer_ip.setText('192.0.2.61')
+            w.listen_port.setValue(7111)
+            w.transport.setCurrentIndex(w.transport.findData('iphone'))
+            w.transport.setCurrentIndex(w.transport.findData('listen'))
+            self.assertEqual((w.peer_ip.text(), w.listen_port.value()), ('192.0.2.61',7111))
+
+    def test_carplay_denied_screen_never_launches_or_requests_without_a_click(self):
+        if 'iphone' not in desktop.MODES['carplay']:
+            self.skipTest("Device Hub requires a Mac")
+        w = self.window
+        hub = Path('/Applications/DeviceHub.app')
+        with patch('hu_lab.desktop_carplay.find_simulator', return_value=hub), \
+                patch('hu_lab.desktop_carplay.permissions', return_value=0) as access, \
+                patch.object(desktop, 'WindowStream') as stream, \
+                patch.object(desktop, 'launch_simulator') as launch:
+            w.family.setCurrentIndex(w.family.findData('carplay'))
+            w.connect_button.click()
+            self.assertIn('запись экрана', w.report()['error'])
+            self.assertTrue(all(call.args == (0,) for call in access.call_args_list))
+            w.iphone_page.screen.click()
+            access.assert_called_with(1)
+            w.iphone_page.control.click()
+            access.assert_called_with(2)
+            launch.assert_not_called()
+            stream.assert_not_called()
+
+    def test_carplay_preview_requires_first_frame_and_cleans_up_on_loss(self):
+        if 'iphone' not in desktop.MODES['carplay']:
+            self.skipTest("Device Hub requires a Mac")
+        w = self.window
+        hub = Path('/Applications/DeviceHub.app')
+        with patch('hu_lab.desktop_carplay.find_simulator', return_value=hub), \
+                patch('hu_lab.desktop_carplay.permissions', return_value=1), \
+                patch.object(desktop, 'WindowStream') as factory, patch.object(desktop, 'launch_simulator'):
+            w.family.setCurrentIndex(w.family.findData('carplay'))
+            stream = factory.return_value
+            stream.windows.return_value = [[2, 'Device Hub', 920, 600], [3, 'CarPlay', 800, 480]]
+            stream.place.return_value = 0
+            stream.title_fraction.return_value = 0
+            image = desktop.QImage(800, 480, desktop.QImage.Format_RGB32)
+            image.fill(Qt.black)
+            stream.read.side_effect = [None, None, image, RuntimeError('Окно закрыто')]
+            w.connect_button.click()
+            self.wait_for(lambda: not w.busy)
+            page = w.iphone_page
+            page.capture_timer.stop()
+            page.capture()
+            stream.start.assert_called_once_with(3)
+            page.capture_timer.stop()
+            page.capture()
+            self.assertEqual(w.report()['state'], 'WAITING_FRAME')
+            self.assertFalse(page.view.isVisible())
+            page.capture()
+            self.assertEqual(w.report()['state'], 'DISPLAYING')
+            self.assertEqual(w.report()['window_frames'], 1)
+            self.assertIn('Только просмотр', page.caption.text())
+            page.send_mouse(0, .5, .5)
+            stream.mouse.assert_not_called()
+            page.capture()
+            self.assertEqual(w.report()['state'], 'IDLE')
+            self.assertIn('закрыто', w.report()['error'])
+            self.assertIsNone(page.view.image)
+            self.assertFalse(page.capture_timer.isActive())
+            stream.close.assert_called_once()
+
+    def test_carplay_missing_tools_and_failed_launch_are_visible(self):
+        if 'iphone' not in desktop.MODES['carplay']:
+            self.skipTest("Device Hub requires a Mac")
+        w = self.window
+        with patch('hu_lab.desktop_carplay.find_simulator', return_value=None) as find, \
+                patch('hu_lab.desktop_carplay.permissions', return_value=3), \
+                patch.object(desktop, 'launch_simulator', side_effect=RuntimeError('Ошибка проверки Apple')) as launch:
+            w.family.setCurrentIndex(w.family.findData("carplay"))
+            w.connect_button.click()
+            self.assertIn('не найден', w.error_label.text())
+            find.return_value = Path('/Applications/CarPlay Simulator.app')
+            w.connect_button.click()
+            launch.assert_not_called()
+            w.connect_button.click()
+            self.wait_for(lambda: not w.busy)
+            self.assertIn('Ошибка проверки Apple', w.report()['error'])
+            self.assertFalse(w.report()['launched'])
+
+    def test_carplay_iphone_profile_saves_its_own_airplay_port_across_restart(self):
+        if 'iphone' not in desktop.MODES['carplay']:
+            self.skipTest("Device Hub requires a Mac")
+        w = self.window
+        w.family.setCurrentIndex(w.family.findData("aa"))
+        w.listen_port.setValue(5618)
+        w.family.setCurrentIndex(w.family.findData("carplay"))
+        self.assertEqual(w.unit_settings()['listen_port'], 7000)
+        w.transport.setCurrentIndex(w.transport.findData("listen"))
+        w.listen_port.setValue(7199)
+        w.peer_ip.setText('192.0.2.3')
+        w.transport.setCurrentIndex(w.transport.findData("iphone"))
+        w.save_settings()
+        restored = desktop.HeadUnitWindow(w.data_dir)
+        try:
+            self.assertEqual(restored.transport.currentData(), 'iphone')
+            restored.transport.setCurrentIndex(restored.transport.findData("listen"))
+            self.assertEqual((restored.listen_port.value(), restored.peer_ip.text()), (7199, '192.0.2.3'))
+        finally:
+            restored.close()
+            self.assertFalse(restored.usb_scan_timer.isActive())
+            dispose_qt_object(restored)
 
     def test_quick_demo_returns_to_active_hu_when_disconnected(self):
         w = self.window

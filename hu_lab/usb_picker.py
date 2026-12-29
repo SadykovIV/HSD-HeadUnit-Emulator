@@ -17,6 +17,8 @@ _PTP = (6, 1, 1)
 def phone_reason(item, product=''):
     identity = item['identity']
     vid, pid = identity['vid'], identity['pid']
+    if vid == 0x05ac:
+        return ''
     if vid == 0x18d1 and 0x2d00 <= pid <= 0x2d05:
         return 'Android AOA'
     interfaces = {(i.get('class'), i.get('subclass'), i.get('protocol'))
@@ -36,7 +38,8 @@ def phone_reason(item, product=''):
     return ''
 
 
-def _mac_products(rows):
+def mac_usb_records():
+    """Cached IORegistry entries only. None means macOS couldn't supply the list."""
     import plistlib
     import subprocess
     from xml.parsers.expat import ExpatError
@@ -45,8 +48,13 @@ def _mac_products(rows):
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=1, check=True)
         records = plistlib.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError, plistlib.InvalidFileException, ExpatError):
-        return {}
-    if not isinstance(records, list):
+        return None
+    return records if isinstance(records, list) else None
+
+
+def _mac_products(rows):
+    records = mac_usb_records()
+    if records is None:
         return {}
     names = {}
     for entry in records:

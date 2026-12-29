@@ -12,7 +12,8 @@ usb_library = Path(os.environ["CARLIFE_BUILD_LIBUSB"])
 a = Analysis(
     [str(project / "macos" / "entry.py")],
     pathex=[str(project)],
-    binaries=[(str(usb_library), "."), (str(assets / "libhsd_hicar_auth.dylib"), "hu_lab/hicar")],
+    binaries=[(str(usb_library), "."), (str(assets / "libhsd_hicar_auth.dylib"), "hu_lab/hicar"),
+              (str(assets / "libhsd_carplay.dylib"), "hu_lab")],
     datas=[(str(assets / "build-info.json"), "."),
            (str(assets / "licenses"), "licenses"),
            (str(project / "hu_lab" / "assets"), "hu_lab/assets"),
@@ -78,7 +79,7 @@ app = BUNDLE(
     info_plist={
         "CFBundleDisplayName": "HSD HeadUnit Emulator",
         "CFBundleShortVersionString": metadata["version"].split("-")[0],
-        "CFBundleVersion": "17",
+        "CFBundleVersion": "23",
         "CarLifeVersion": metadata["version"],
         "LSMinimumSystemVersion": minimum_macos,
         "LSApplicationCategoryType": "public.app-category.developer-tools",

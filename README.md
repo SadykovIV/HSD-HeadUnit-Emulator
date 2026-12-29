@@ -1,8 +1,10 @@
 # HSD HeadUnit Emulator
 
-**Stable release 0.7.1 · 16 December 2026** · [Русский](README.ru.md) · [Downloads](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/tag/v0.7.1) · [Changelog](CHANGELOG.md)
+**Stable release 0.8.0 · 29 December 2026** · [Русский](README.ru.md) · [Downloads](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/tag/v0.8.0) · [Changelog](CHANGELOG.md)
 
 Use your computer as a head unit to set up HSD at home. Connect a phone over USB or a local network to try the display, controls and audio. Choose CarLife, Android Auto, CarbitLink, WeLink A1, Huawei HiCar, Car-Link (CarAuto) or ICCOA Carlink. The CarPlay test receiver handles AirPlay after an iAP2 accessory starts the session. [Connections and limitations](docs/PROJECTION_RECEIVERS.md)
+
+**Wired CarPlay on Mac (experimental).** Connect an unlocked iPhone, choose **CarPlay → iPhone · USB**, allow Screen Recording for video and Accessibility for input, then click **Подключить**. HSD shows and controls one [Apple simulator window](https://developer.apple.com/documentation/carplay/testing-your-app-in-carplay-simulator). Device Hub handles USB and audio. If prompted, select the physical iPhone and choose **Device → CarPlay Simulator**. Windows supports the network test receiver only.
 
 Open **Настроить ГУ** to choose a resolution, frame rate and touch mode. Android Auto and ICCOA also support DPI settings. Select **Сохранить ГУ…** to save a preset and switch between presets in **Моё ГУ**.
 
@@ -16,16 +18,16 @@ For **Wizcar A2** over USB, unplug and reconnect the adapter after ending a sess
 
 ## Download and run
 
-Choose the **0.7.1** ZIP for your computer. Python, Qt and the other runtime libraries are included.
+Choose the **0.8.0** ZIP for your computer. Python, Qt and the other runtime libraries are included.
 
 | Download | Requirements and launch |
 | --- | --- |
-| [macOS arm64 ZIP](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/download/v0.7.1/HSD-HeadUnit-Emulator-0.7.1-macOS-arm64.zip) | Apple Silicon, **macOS 26+**. Extract and open `HSD HeadUnit Emulator.app`. |
-| [Windows x64 ZIP](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/download/v0.7.1/HSD-HeadUnit-Emulator-0.7.1-Windows-x64.zip) | Extract the **whole folder** and run `HSDHeadUnitEmulator.exe` as a normal user. Keep it next to `runtime`. |
+| [macOS arm64 ZIP](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/download/v0.8.0/HSD-HeadUnit-Emulator-0.8.0-macOS-arm64.zip) | Apple Silicon, **macOS 26+**. Extract and open `HSD HeadUnit Emulator.app`. |
+| [Windows x64 ZIP](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/download/v0.8.0/HSD-HeadUnit-Emulator-0.8.0-Windows-x64.zip) | Extract the **whole folder** and run `HSDHeadUnitEmulator.exe` as a normal user. Keep it next to `runtime`. |
 
 The macOS app has an ad hoc signature and is not notarized. The Windows app and its driver helper are not Authenticode signed.
 
-[SHA256 checksums](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/download/v0.7.1/SHA256SUMS) · [Source ZIP](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/archive/refs/tags/v0.7.1.zip)
+[SHA256 checksums](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/releases/download/v0.8.0/SHA256SUMS) · [Source ZIP](https://github.com/SadykovIV/HSD-HeadUnit-Emulator/archive/refs/tags/v0.8.0.zip)
 
 Choose **Демо без телефона** to try the display and controls. Select **Звук → Проверить динамики** to check your speakers. You can also launch the CarLife demo from the command line.
 
@@ -41,7 +43,9 @@ open "HSD HeadUnit Emulator.app" --args --demo
 
 ### Instrument cluster and HUD
 
-Open **«Приборка и HUD»** to keep the phone projection on the left and see the next maneuver, distance, track and artist on the right. To try it without a phone or car, click **«Запустить демо приборки»**. With a phone connected, start a route or play music on it: navigation and music are negotiated independently and shown when the phone sends them. A received PNG provides the turn arrow; otherwise the panel uses the maneuver code.
+**The instrument cluster displays the map.** Open **Android Auto → Приборка и HUD → Разрешение приборки**. Pick a preset or choose **Свой размер** and enter even pixel dimensions such as 1024 × 600. In HSD Test, select your navigation app under **Обслуживание → Приборная панель → Android Auto** and enable its output. Use **Карта в окне** to move the read-only map to another monitor. To change the size during a session, click **Применить и переподключить**. [Sizes and setup in Russian](docs/PROJECTION_RECEIVERS.md#приборка-android-auto)
+
+**The HUD displays the turn arrow and distance.** Enable guidance in HSD for **Android Auto** or **CarLife**, then choose **HUD в окне**. This window stays dark between routes and works with map video disabled. The sidebar displays track information and artwork separately. Try **CarLife → Приборка и HUD → Запустить демо HUD** without a phone or car.
 
 The default is **CarLife v2 · Honda**. Under **Параметры ГУ → Протокол CarLife**, versions 2.1, 3.0, 3.1, 4.0 and 4.1 support authentication and negotiated encryption. [Configuration and compatibility (Russian)](docs/CARLIFE_AUTH.md)
 
@@ -71,7 +75,7 @@ For manual installation open **Драйверы USB → Папка Drivers**. Fo
 - USB Android Open Accessory connection to the selected device. **AOA is always enabled for USB**; scanning the device list does not switch devices into accessory mode. A separate **Wi-Fi** mode uses native six-channel CarLife, phone discovery and manual IP entry. TCP remains available for the multiplexed development stream.
 - H.264 projection with requested resolution/FPS, negotiated-mode diagnostics, fit/crop, rotation, fullscreen and screenshots. The device decides which stream modes it accepts.
 - Independent macOS trackpad and touchscreen contacts following the Honda Connect input model: pinch, rotation and two-finger pan. Default Legacy dual supports **two contacts**; explicit Action3 supports **up to four**. Alt + mouse and Ctrl/Cmd + wheel remain available.
-- Navigation, music and received **JPEG/PNG artwork** in the cluster/HUD music card. Missing or invalid artwork clears the previous cover.
+- Navigation, music and received **JPEG/PNG artwork** in the sidebar. Missing or invalid artwork clears the previous cover.
 - Received Media/TTS/VR audio playback, output-device selection, volume, mute and optional PCM/WAV recording. Microphone input is not implemented.
 - Optional USB AOA 2.0 HID keyboard, text submission and host-to-device clipboard paste. Navigation and media commands are also available.
 - Dark, light and system themes, selected at the bottom right; session logs, counters and report export. Video pixels retain their original colors.

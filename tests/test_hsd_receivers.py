@@ -10,7 +10,7 @@ import unittest
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 
-from hu_lab import aa_receiver as aa, carplay_receiver as cp, erya_receiver as erya, iccoa_receiver as iccoa
+from hu_lab import aa_receiver as aa, carbit_receiver as carbit, carplay_receiver as cp, erya_receiver as erya, iccoa_receiver as iccoa
 from hu_lab.airplay_pairing import Pairing, parse, tlv
 from hu_lab.desktop_session import DesktopConfig
 from hu_lab.protocol import fields, protobuf, MEDIA, TTS
@@ -85,6 +85,65 @@ class ReceiverContracts(unittest.TestCase):
 
 
 class WireTests(unittest.IsolatedAsyncioTestCase):
+    async def test_carbit_usb_opens_only_the_three_hsd_projection_channels(self):
+        requests = []
+        replies = asyncio.StreamReader()
+        mux = carbit.AccessoryMux(None)
+
+        async def write(header, body):
+            op, local, remote, size, checksum, _ = carbit.ADB.unpack(header)
+            self.assertEqual((size, checksum), (len(body), sum(body)))
+            requests.append((op, body))
+            if op == b"CNXN":
+                command, sender, target = op, local, remote
+            else:
+                command, sender, target = b"OKAY", len(requests), local
+            replies.feed_data(carbit.ADB.pack(command, sender, target, 0, 0,
+                                             int.from_bytes(command, "little") ^ 0xffffffff))
+
+        mux.bulk = SimpleNamespace(read=replies.readexactly, write=write)
+        await asyncio.wait_for(mux.open(), 1)
+        self.assertEqual(requests, [(b"CNXN", b"host::\0"), (b"OPEN", b"tcp:10922\0"),
+                                    (b"OPEN", b"tcp:10921\0"), (b"OPEN", b"tcp:10920\0")])
+        self.assertEqual(mux.ids, {10922: 2, 10921: 3, 10920: 4})
+
+    async def test_iccoa_consumes_simultaneous_usb_open_requests_while_out_is_blocked(self):
+        # A real gadget can block the OUT pipe until the last IN transfer
+        # completes. A buffered TCP loopback does not exhibit that behavior.
+        mux = iccoa.Accessory(None)
+        drained, done = asyncio.Event(), asyncio.Event()
+        incoming, outgoing = bytearray(), []
+        for port in (7236, 4321, 57219, 57229, 57239):
+            incoming.extend(struct.pack(">IIiiBB", 1, 10, port, -1, 1, 2 if port < 10000 else 1))
+
+        async def read(n):
+            if not incoming:
+                await asyncio.Future()
+            part = bytes(incoming[:n])
+            del incoming[:n]
+            if not incoming:
+                drained.set()
+            return part
+
+        async def write(header, data):
+            await drained.wait()
+            self.assertEqual(header, struct.pack(">II", 1, 10))
+            outgoing.append(struct.unpack(">iiBB", data))
+            if len(outgoing) == 7:
+                done.set()
+
+        mux.bulk = SimpleNamespace(read=read, write=write)
+        task = asyncio.create_task(mux.pump())
+        try:
+            await asyncio.wait_for(done.wait(), 1)
+            self.assertEqual([port for port, _, op, _ in outgoing if op == 2],
+                             [7236, 4321, 57219, 57229, 57239])
+            self.assertEqual([port for port, _, op, _ in outgoing if op == 1], [57209, 15550])
+        finally:
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
     async def test_resumed_aap_only_discards_bounded_old_usb_fragments_before_version(self):
         usb = SimpleNamespace(evidence={"entry": "ALREADY_ACCESSORY"})
         aap = aa.AAP(SimpleNamespace(sock=usb), None)
@@ -137,6 +196,44 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
             await client.input_handler([("down",1,22,44)])
             touch = fields(fields(replies[-1][2])[3])
             self.assertEqual(fields(touch[1]), {1:22,2:44,3:1})
+
+    async def test_carauto_reads_usb_identity_and_services_before_out_is_ready(self):
+        # The Android gadget can wait for the host to take both IN messages
+        # before consuming the head unit's first OUT transfer.
+        drained, sent = asyncio.Event(), asyncio.Event()
+        reader = asyncio.StreamReader()
+        messages = [b'{"businessId":1,"deviceId":77}',
+                    b'{"businessId":11,"port":23748,"serviceName":"mirror"}']
+        for i, body in enumerate(messages, 1):
+            reader.feed_data(erya.HEADER.pack(len(body)+32,65535,1,i,i,0,0,0,0,0,1,0) + body)
+        writes = []
+
+        async def read(n):
+            data = await reader.readexactly(n)
+            if data == messages[-1]:
+                drained.set()
+            return data
+
+        async def write(data):
+            await drained.wait()
+            writes.append(data)
+            if len(writes) == 4:
+                sent.set()
+
+        client = SimpleNamespace(config=DesktopConfig(), sock=object(), stage=lambda *_: None)
+        link = erya.LinkCore(client, SimpleNamespace(read=read, write=write))
+        link.device = 5
+        task = asyncio.create_task(link.run())
+        try:
+            await asyncio.wait_for(sent.wait(), 1)
+            self.assertEqual([erya.HEADER.unpack_from(w)[3] for w in writes], [1,2,3,4])
+            self.assertIn(b'"businessId":2,', writes[1])
+            self.assertIn(b'"businessId":12,', writes[2])
+            self.assertIn(b'"businessId":13,', writes[3])
+        finally:
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
 
     async def test_carauto_fragment_limits_and_control(self):
         reader = asyncio.StreamReader()

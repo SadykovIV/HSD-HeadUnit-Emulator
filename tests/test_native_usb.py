@@ -117,6 +117,35 @@ class NativeUSBTests(unittest.TestCase):
         self.assertEqual(stream.evidence['close_callback_errors'],
                          ['RuntimeError: fixture optional user cleanup failed'])
 
+    def test_accessory_chooser_time_is_only_granted_to_first_record(self):
+        def transfer(part, timeout_ms, clock, cancel):
+            if clock[0] < 105:
+                clock[0] += timeout_ms / 1000
+                return -7, 0
+            return 0, len(part)
+        stream, clock, calls, budgets, _ = self.simulated_writer(transfer)
+        with patch("hu_lab.usb.time.monotonic", side_effect=lambda: clock[0]):
+            stream.write_accessory_record(b"x" * 24, b"hello")
+            stream.write_accessory_frame(b"next")
+        self.assertEqual(stream.tx_bytes, 33)
+        self.assertEqual(budgets[0], 20)
+        self.assertLessEqual(budgets[1], 15)
+        self.assertEqual(budgets[2], 3)
+
+    def test_accessory_chooser_timeout_cancels_without_retry(self):
+        def transfer(part, timeout_ms, clock, cancel):
+            clock[0] += timeout_ms / 1000
+            return -7, 0
+        stream, clock, calls, _, _ = self.simulated_writer(transfer)
+        with patch("hu_lab.usb.time.monotonic", side_effect=lambda: clock[0]):
+            with self.assertRaisesRegex(TimeoutError, "окне USB"):
+                stream.write_accessory_frame(b"test")
+            count = len(calls)
+            with self.assertRaises(OSError):
+                stream.write_accessory_frame(b"test")
+            self.assertEqual(len(calls), count)
+        self.assertTrue(stream.handle.cancel.is_set())
+
     def test_first_write_waits_for_md_reader_then_preserves_timeout_partial_offset(self):
         delivered = bytearray()
         def transfer(part, timeout_ms, clock, cancel):

@@ -23,11 +23,13 @@ from PySide6.QtWidgets import (
 from . import desktop_settings as settings
 from .desktop_audio import DesktopAudioPlayer
 from .desktop_metrics import audio_status, recent_fps
-from .desktop_cluster import ClusterPage
+from .desktop_cluster import ClusterPage, ClusterVideoPanel
+from .desktop_carplay import CarPlayPage, launch_simulator
+from .macos_carplay import SCREEN, WindowStream
 from . import __version__ as VERSION
 from .desktop_session import DesktopConfig, create_client, list_usb_devices
 from .modern import VERSIONS
-from .projection_profiles import FAMILIES, MODES as MODES, PROFILES
+from .projection_profiles import FAMILIES, MODES as MODES, PROFILES, aa_cluster_layout
 from .usb_picker import UsbPicker
 from .receiver_discovery import interfaces
 from .wireless import discover_phones
@@ -67,6 +69,7 @@ class HeadUnitWindow(QMainWindow):
         self.last_report = None
         self.history = []
         self.busy = False
+        self.usb_scanned = False
         self.usb_connect_cancel = None
         self.claim_waiting.connect(self.show_claim_wait)
         self.closing = False
@@ -139,7 +142,7 @@ class HeadUnitWindow(QMainWindow):
         head.addLayout(bar)
         self.family = ChoiceBox()
         for value, title in FAMILIES.items():
-            self.family.addItem(title + (' · стенд' if value == 'carplay' else ''), value)
+            self.family.addItem(title + (' · стенд' if value == 'carplay' and 'iphone' not in MODES[value] else ''), value)
         self.family.setAccessibleName('Протокол проекции')
         self.family.setToolTip('Протокол проекции телефона')
         bar.addWidget(self.family)
@@ -214,6 +217,8 @@ class HeadUnitWindow(QMainWindow):
         bar.addWidget(self.local_group, 1)
         self.demo_header = label('Встроенное устройство · без USB', 'muted')
         bar.addWidget(self.demo_header, 1)
+        self.iphone_header = label('CarPlay в окне HSD', 'muted')
+        bar.addWidget(self.iphone_header, 1)
         self.connect_button = button('Подключить', self.connect_session, True)
         self.disconnect_button = button('Отключить', self.disconnect_session)
         for action in (self.connect_button, self.disconnect_button):
@@ -226,7 +231,8 @@ class HeadUnitWindow(QMainWindow):
         layout.addWidget(self.wifi_hint)
 
     def build_navigation(self, layout):
-        navigation = QHBoxLayout()
+        self.navigation = QWidget()
+        navigation = QHBoxLayout(self.navigation)
         navigation.setContentsMargins(12, 6, 18, 6)
         navigation.setSpacing(8)
         self.tabs = QTabBar()
@@ -250,7 +256,7 @@ class HeadUnitWindow(QMainWindow):
         self.header_volume_label = label('70%', 'muted')
         self.header_volume_label.setFixedWidth(38)
         navigation.addWidget(self.header_volume_label)
-        layout.addLayout(navigation)
+        layout.addWidget(self.navigation)
         self.error_label = label('', 'error', True)
         self.error_label.setTextFormat(Qt.PlainText)
         self.error_label.hide()
@@ -309,6 +315,10 @@ class HeadUnitWindow(QMainWindow):
         details.addWidget(label('Диагностика сессии', 'brand'))
         self.notice = label('Выберите устройство и нажмите «Подключить».', 'notice', True)
         details.addWidget(self.notice)
+        self.aa_certificate = label('', 'muted', True)
+        self.aa_certificate.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.aa_certificate.hide()
+        details.addWidget(self.aa_certificate)
         actions = QHBoxLayout()
         actions.addWidget(button('Экспорт отчёта', self.export_report))
         actions.addWidget(button('Папка сессии', self.open_run))
@@ -320,6 +330,11 @@ class HeadUnitWindow(QMainWindow):
         details.addWidget(self.log, 1)
         details.addWidget(label('USB AOA · H.264 · MEDIA / TTS / VR · журнал и снимки сохраняются в папке сессии', 'muted', True))
         self.body.addWidget(diagnostics)
+        self.iphone_page = CarPlayPage(self.executor)
+        self.iphone_page.changed.connect(self.iphone_changed)
+        self.iphone_page.failed.connect(self.show_error)
+        self.iphone_page.choose_phone.connect(self.choose_iphone)
+        self.body.addWidget(self.iphone_page)
         self.diagnostics = diagnostics
         self.tabs.addTab('Диагностика')
         layout.addWidget(self.body, 1)
@@ -343,6 +358,9 @@ class HeadUnitWindow(QMainWindow):
 
     def connect_controls(self):
         self.frame_wake = FrameWake(self.refresh_frame, self)
+        self.usb_scan_timer = QTimer(self)
+        self.usb_scan_timer.setSingleShot(True)
+        self.usb_scan_timer.timeout.connect(self.initial_usb_scan)
         self.tabs.currentChanged.connect(self.tab_changed)
         self.family.currentIndexChanged.connect(self.family_changed)
         self.transport.currentIndexChanged.connect(self.transport_changed)
@@ -377,7 +395,7 @@ class HeadUnitWindow(QMainWindow):
         self.timer.timeout.connect(self.tick)
         self.timer.start(33)
         self.log_event('Готово. Выберите протокол проекции и способ подключения.')
-        QTimer.singleShot(0, self.refresh_usb)
+        self.usb_scan_timer.start(0)
 
     def apply_theme(self, *_):
         choice = self.theme.currentData()
@@ -402,6 +420,9 @@ class HeadUnitWindow(QMainWindow):
     def tab_changed(self, index):
         self.cancel_typing()
         self.video.cancel('tab_changed')
+        if self.transport.currentData() == 'iphone':
+            self.body.setCurrentWidget(self.iphone_page)
+            return
         self.body.setCurrentWidget(self.diagnostics if index == self.tabs.count() - 1 else self.splitter)
         self.inspector.setVisible(1 <= index <= self.inspector.count())
         if 1 <= index <= self.inspector.count():
@@ -427,8 +448,15 @@ class HeadUnitWindow(QMainWindow):
 
     def refresh_cluster(self):
         cluster = getattr(self.client.session, 'cluster', None) if self.client else None
-        self.cluster.refresh(cluster, demo=self.demo is not None)
+        aa = self.family.currentData() == 'aa'
+        self.cluster.refresh(cluster, demo=self.demo is not None, android_auto=aa)
+        self.cluster_video.refresh(getattr(cluster, 'video', None) if aa else None)
         self.cluster.demo_button.setEnabled(not self.busy and not self.client and not self.closing)
+
+    def toggle_cluster_pause(self):
+        if self.client and not self.busy and self.family.currentData() == 'aa':
+            video = self.client.session.cluster.video
+            self.invoke(lambda: self.client.set_cluster_paused(not video.paused), quiet=True)
 
     def tab(self, title):
         page = QWidget()
@@ -445,10 +473,14 @@ class HeadUnitWindow(QMainWindow):
     def hud_tab(self):
         layout = self.tab('Приборка и HUD')
         self.hud_tab_index = self.tabs.count() - 1
-        self.cluster = ClusterPage(self.start_cluster_demo)
+        self.cluster_video = ClusterVideoPanel(self, self.toggle_cluster_pause)
+        self.cluster_video.apply_mode.clicked.connect(self.reconnect_session)
+        self.aa_cluster = self.cluster_video.mode
+        layout.addWidget(self.cluster_video)
+        self.cluster = ClusterPage(self.start_cluster_demo, self)
         layout.addWidget(self.cluster)
-        self.hud_hint = label('Подсказки навигации и музыка на приборке доступны в CarLife. '
-                              'Для проверки без телефона запустите демо.', 'notice', True)
+        self.hud_hint = label('Стрелки HUD доступны в CarLife и Android Auto. '
+                              'Для карты на приборке выберите Android Auto.', 'notice', True)
         layout.addWidget(self.hud_hint)
         protocol_box = self.carlife_options = QGroupBox('Протокол CarLife')
         form = QFormLayout(protocol_box)
@@ -755,6 +787,7 @@ class HeadUnitWindow(QMainWindow):
         session.addSeparator()
         session.addAction('Завершить', self.close, QKeySequence.Quit)
         view = self.menuBar().addMenu('Вид')
+        self.view_menu = view.menuAction()
         for index in range(self.tabs.count()):
             view.addAction(self.tabs.tabText(index), partial(self.tabs.setCurrentIndex, index))
         view.addSeparator()
@@ -829,8 +862,10 @@ class HeadUnitWindow(QMainWindow):
             self.transport.setCurrentIndex(self.transport.findData(self.last_modes.get(family, profile.modes[0])))
         carlife = family == 'carlife'
         self.carlife_options.setVisible(carlife)
-        self.cluster.setVisible(carlife)
-        self.hud_hint.setVisible(not carlife)
+        self.cluster.setVisible(carlife or family == 'aa')
+        self.cluster_video.setVisible(family == 'aa')
+        self.hud_hint.setVisible(family not in ('carlife', 'aa'))
+        self.refresh_cluster()
         self.keyboard_controls.setVisible(carlife)
         self.touch_hint.setVisible(not carlife)
         self.touch_hint.setText(f'{profile.title} · ' + ('один указатель.' if profile.contacts == 1 else
@@ -850,14 +885,29 @@ class HeadUnitWindow(QMainWindow):
     def transport_changed(self):
         if not hasattr(self, 'tcp_group'): return
         kind = self.transport.currentData()
+        iphone = kind == 'iphone'
+        if not iphone and self.iphone_page.stream:
+            self.iphone_page.stop()
+        self.demo_button.setVisible(not iphone)
+        self.iphone_header.setVisible(iphone)
+        self.quick_setup.setVisible(not iphone)
+        self.navigation.setVisible(not iphone)
+        self.view_menu.setVisible(not iphone)
+        self.sound_summary.setVisible(not iphone)
+        if iphone or self.body.currentWidget() is self.iphone_page:
+            self.tab_changed(self.tabs.currentIndex())
+            self.state.setText('●  Отключено')
+        if kind == 'usb' and not self.usb_scanned:
+            self.usb_scan_timer.start(0)
         self.usb_group.setVisible(kind == 'usb')
         self.tcp_group.setVisible(kind == 'tcp')
         family = self.family.currentData()
         profile = PROFILES[family]
         listen = profile.local_mode == kind
+        self.aa_certificate.setVisible(family == 'aa' and bool(self.aa_certificate.text()))
         self.local_group.setVisible(listen)
         self.listen_port.setVisible(kind == 'listen')
-        self.peer_ip.setVisible(profile.needs_peer)
+        self.peer_ip.setVisible(profile.needs_peer and listen)
         self.display_form.setRowVisible(self.dpi, profile.dpi)
         single = profile.contacts == 1
         self.touch_label.setText('Касания · один указатель' if single else 'Профиль касаний')
@@ -876,10 +926,12 @@ class HeadUnitWindow(QMainWindow):
             if kind == 'tcp':
                 self.port.setValue(self.endpoint_ports.get((family, kind), profile.tcp_port))
             self.last_endpoint = (family, kind)
-        if kind == 'usb':
+        if iphone:
+            hint = 'Проводное подключение через CarPlay Simulator. HSD на iPhone не требуется.'
+        elif kind == 'usb':
             hint = f'Откройте {FAMILIES[family]} в HSD. Выберите телефон и разрешите доступ к USB-аксессуару.'
         elif kind == 'demo':
-            hint = 'Проверьте размер экрана, управление и приборку без телефона. Тестовый тон включается в параметрах ГУ.'
+            hint = 'Проверьте размер экрана, управление и стрелки HUD без телефона. Тестовый тон включается в параметрах ГУ.'
         elif kind == 'tcp':
             hint = ('В HSD запустите сервер Android Auto и укажите здесь IP телефона и порт.' if family == 'aa'
                     else 'Укажите адрес и порт тестового сервера CarLife. Для обычного подключения по сети выберите Wi-Fi.')
@@ -891,13 +943,19 @@ class HeadUnitWindow(QMainWindow):
                 'aa': 'Выберите адрес компьютера и нажмите «Ждать HSD». В Android Auto на телефоне укажите этот адрес и порт ГУ.',
                 'erya': 'Выберите адрес компьютера в общей сети и откройте Car-Link / CarAuto по Wi-Fi в HSD.',
                 'iccoa': 'Стенд ICCOA с готовым IP-соединением. Для обычного HSD выберите USB. Bluetooth-сопряжения здесь нет.',
-                'carplay': 'Стенд AirPlay после iAP2. Выберите адрес компьютера и введите IP отправителя. Обычный HSD требует аппаратный аксессуар.'
+                'carplay': 'Стенд AirPlay после iAP2. Укажите адрес компьютера и IP отправителя. Для iPhone по USB нужен CarPlay Simulator на Mac.'
             }[family]
         self.wifi_hint.setText(hint)
         self.update_usb_hint()
         self.error_label.hide()
-        self.wifi_hint.setVisible(not self.client)
-        self.connect_button.setText('Запустить демо' if kind == 'demo' else 'Ждать HSD' if kind == 'listen' else 'Подключить')
+        self.wifi_hint.setVisible(not self.client and not iphone)
+        title = 'Запустить демо' if kind == 'demo' else 'Ждать HSD' if kind == 'listen' else 'Подключить'
+        if iphone:
+            self.iphone_page.launched = False
+            title = self.iphone_page.configure()
+        elif profile.needs_peer:
+            title = 'Ждать AirPlay'
+        self.connect_button.setText(title)
         self.connect_action.setText(self.connect_button.text())
         self.audio_hint.setText('В CarbitLink HSD передаёт только изображение. Используйте динамик телефона или Bluetooth.'
             if not profile.projection_audio else 'Для проверки звука включите тестовый тон в параметрах ГУ.'
@@ -1071,9 +1129,14 @@ class HeadUnitWindow(QMainWindow):
         self.usb_picker.selected = item
         self.update_usb_hint()
 
+    def initial_usb_scan(self):
+        if not self.usb_scanned and self.transport.currentData() != 'iphone':
+            self.refresh_usb()
+
     def refresh_usb(self):
         if self.busy or self.client or self.closing:
             return
+        self.usb_scanned = True
 
         def done(devices):
             self.usb_picker.rows = devices
@@ -1105,7 +1168,12 @@ class HeadUnitWindow(QMainWindow):
         if self.transport.currentData() != 'usb':
             return
         self.usb_devices.setToolTip(self.usb_devices.currentData(Qt.ToolTipRole) or self.usb_devices.empty_text)
-        if self.usb_filter.isChecked():
+        device = self.usb_devices.currentData() or {}
+        if device.get('vid') == 0x05ac:
+            hint = 'Устройства Apple не поддерживают Android AOA. Для iPhone выберите CarPlay → iPhone · USB на Mac.'
+        elif device.get('vid') == 0x18d1 and device.get('pid') in (0x2d00, 0x2d01):
+            hint = 'Телефон уже в режиме аксессуара. При смене протокола переподключите кабель и обновите список USB.'
+        elif self.usb_filter.isChecked():
             hint = 'Показаны все USB-устройства. Выберите телефон. Подключение может переключить его в режим аксессуара.'
         elif self.usb_devices.count() and not self.usb_devices.currentData():
             hint = 'Выберите телефон из списка. Проверьте номер порта перед подключением.'
@@ -1175,6 +1243,8 @@ class HeadUnitWindow(QMainWindow):
         listen = profile.local_mode == kind
         if listen and not self.local_interface.currentData():
             raise ValueError('Выберите сетевой интерфейс компьютера')
+        cluster_mode = self.cluster_video.selected_mode() if family == 'aa' else 'off'
+        aa_cluster_layout(cluster_mode)
         return DesktopConfig(transport='tcp' if kind == 'demo' else kind,
             profile=self.protocol_profile.currentData() if family == 'carlife' else family, oem_channel=self.oem_channel.text().strip(),
             cuid=self.cuid.text().strip(), night_mode=self.theme_variant == 'dark',
@@ -1184,6 +1254,7 @@ class HeadUnitWindow(QMainWindow):
             port=self.listen_port.value() if kind == 'listen' else 7240 if kind == 'wifi' else self.port.value(),
             peer_ip=self.peer_ip.text().strip() if profile.needs_peer else None,
             identity_dir=self.data_dir / 'identity', dpi=self.dpi.value(),
+            aa_cluster=cluster_mode,
             unit_name=self.unit_name.text().strip() or 'HSD HeadUnit',
             usb_identity=USBIdentity(**{**ident,'ports':tuple(ident['ports'])}) if kind == 'usb' else None,
             width=self.width.value(),height=self.height.value(),fps=self.fps.value(),
@@ -1191,8 +1262,56 @@ class HeadUnitWindow(QMainWindow):
             audio_capture=family == 'carlife' and self.capture.isChecked(),
             allow_mode_fallback=self.fallback.isChecked(),aoa_start=kind == 'usb')
 
+    def iphone_changed(self):
+        if self.closing:
+            return
+        page = self.iphone_page
+        if self.transport.currentData() == 'iphone':
+            status = {'IDLE': 'Отключено', 'WAITING_WINDOW': 'Ожидание окна CarPlay',
+                      'WAITING_FRAME': 'Ожидание изображения', 'DISPLAYING': 'Окно CarPlay в HSD'}
+            self.state.setText('●  ' + status[page.stage])
+            if page.stage == 'IDLE':
+                self.connect_button.setText(page.configure())
+        self.refresh_buttons()
+
+    def choose_iphone(self):
+        if self.busy or self.closing or self.iphone_page.stage != 'WAITING_WINDOW':
+            return
+        self.submit(partial(launch_simulator, self.iphone_page.app),
+                    lambda _: self.close() if self.closing else None)
+
     def connect_session(self):
         if self.busy or self.client or self.closing: return
+        if self.transport.currentData() == 'iphone':
+            if self.iphone_page.stream:
+                return
+            self.error_label.hide()
+            old = self.iphone_page.app
+            title = self.iphone_page.configure()
+            self.connect_button.setText(title)
+            self.connect_action.setText(title)
+            app = self.iphone_page.app
+            self.state.setText('●  Отключено')
+            self.iphone_page.launched = False
+            self.iphone_page.frames = 0
+            if app is None:
+                self.show_error('CarPlay Simulator не найден. Проверьте установку приложений Apple.')
+            elif old != app:
+                return
+            elif not self.iphone_page.access & SCREEN:
+                self.show_error('Для показа CarPlay в HSD разрешите запись экрана и повторите подключение.')
+            else:
+                def opened(_):
+                    if self.closing:
+                        self.close()
+                    elif self.transport.currentData() == 'iphone':
+                        self.iphone_page.begin(WindowStream(app))
+                        self.log_event(f'Ожидание окна CarPlay · {app.stem}')
+                self.state.setText('●  Запуск CarPlay')
+                self.submit(partial(launch_simulator, app, background=True), opened)
+            return
+        if not self.valid_cluster_mode():
+            return
         started_at = datetime.now(timezone.utc)
         started = time.monotonic()
         kind = self.transport.currentData()
@@ -1315,6 +1434,8 @@ class HeadUnitWindow(QMainWindow):
 
     def disconnect_session(self, after=None):
         if isinstance(after,bool): after = None
+        if self.iphone_page.stream:
+            self.iphone_page.stop()
         if self.usb_connect_cancel is not None and self.busy:
             self.usb_connect_cancel.set()
             self.state.setText('●  Отмена подключения…')
@@ -1372,8 +1493,17 @@ class HeadUnitWindow(QMainWindow):
 
     def reconnect_session(self):
         if self.busy: return
+        if not self.valid_cluster_mode():
+            return
         if self.client: self.disconnect_session(after=self.connect_session)
         else: self.connect_session()
+
+    def valid_cluster_mode(self):
+        if self.family.currentData() == 'aa' and not self.cluster_video.size_error.isHidden():
+            self.tabs.setCurrentIndex(self.hud_tab_index)
+            self.inspector.currentWidget().ensureWidgetVisible(self.cluster_video.size_error)
+            return False
+        return True
 
     def control(self, name):
         if self.client:
@@ -1409,7 +1539,13 @@ class HeadUnitWindow(QMainWindow):
         else: self.show_error('Не удалось сохранить снимок')
 
     def report(self):
-        if self.client:
+        if self.transport.currentData() == 'iphone':
+            app = self.iphone_page.app
+            result = dict(profile='carplay', transport='iphone', backend='APPLE_WINDOW',
+                          state=self.iphone_page.stage, tool=app.stem if app else None,
+                          window_frames=self.iphone_page.frames,
+                          launched=self.iphone_page.launched, error=self.error_label.text() if not self.error_label.isHidden() else None)
+        elif self.client:
             result = self.client.summary()
             result.update(desktop_audio=self.audio.snapshot(),demo=self.demo is not None,
                           keyboard=self.keyboard.snapshot() if self.keyboard else None)
@@ -1432,18 +1568,25 @@ class HeadUnitWindow(QMainWindow):
 
     def refresh_buttons(self):
         connected = self.client is not None
+        apple = self.iphone_page.stream is not None
         streaming = connected and self.client.session.state == 'STREAMING' and not self.busy
-        self.connect_button.setVisible(not connected and not self.usb_connect_cancel)
-        self.wifi_hint.setVisible(not connected)
-        self.disconnect_button.setVisible(connected or bool(self.usb_connect_cancel))
+        self.connect_button.setVisible(not apple and not connected and not self.usb_connect_cancel)
+        self.wifi_hint.setVisible(not connected and self.transport.currentData() != 'iphone')
+        self.disconnect_button.setVisible(apple or connected or bool(self.usb_connect_cancel))
         self.demo_button.setEnabled(not connected and not self.busy)
-        self.unit_list.setEnabled(not connected and not self.busy)
+        self.unit_list.setEnabled(not apple and not connected and not self.busy)
         self.apply_button.setVisible(connected)
-        self.connect_button.setEnabled(not connected and not self.busy)
+        self.connect_button.setEnabled(not apple and not connected and not self.busy)
         cancel = self.usb_connect_cancel
-        self.disconnect_button.setText('Отменить' if cancel else 'Отключить')
-        self.disconnect_button.setEnabled((connected and not self.busy) or bool(cancel and not cancel.is_set()))
+        self.disconnect_button.setText('Остановить показ' if apple and self.iphone_page.frames else
+                                       'Отменить' if cancel or apple else 'Отключить')
+        self.disconnect_button.setEnabled(((apple or connected) and not self.busy) or bool(cancel and not cancel.is_set()))
+        # Android Auto has its own apply action next to the pending map resolution.
+        self.reconnect_button.setVisible(connected and self.family.currentData() != 'aa')
         self.reconnect_button.setEnabled(not self.busy)
+        self.aa_cluster.setEnabled(not self.busy)
+        self.cluster_video.dimensions.setEnabled(not self.busy)
+        self.cluster_video.apply_mode.setEnabled(not self.busy)
         self.apply_button.setEnabled(not self.busy)
         self.scan_button.setEnabled(not connected and not self.busy)
         self.usb_filter.setEnabled(not connected and not self.busy)
@@ -1511,7 +1654,7 @@ class HeadUnitWindow(QMainWindow):
                         if self.ingress: self.ingress.close()
                         self.audio.reset()
                         self.activity.close()
-                        self.state.setText('●  Ошибка подключения')
+                        self.state.setText('●  Ошибка запуска' if self.transport.currentData() == 'iphone' else '●  Ошибка подключения')
                     if on_error: on_error(error)
                     if self.closing and not self.client: self.close()
                 self.refresh_buttons()
@@ -1519,6 +1662,10 @@ class HeadUnitWindow(QMainWindow):
         if client and not self.busy:
             state = client.session.state
             if state != self.last_state:
+                fingerprint = getattr(client, 'receiver_fingerprint', None)
+                if fingerprint:
+                    self.aa_certificate.setText('Сертификат ГУ · SHA-256\n' + fingerprint)
+                    self.aa_certificate.show()
                 if state != 'STREAMING': self.cancel_typing()
                 self.last_state = state
                 self.video.update()
@@ -1542,6 +1689,8 @@ class HeadUnitWindow(QMainWindow):
                 return
             self.start_keyboard_when_ready()
             self.refresh_frame()
+            if self.cluster_video.isVisible() or self.cluster_video.separate.isVisible():
+                self.cluster_video.refresh_frame(getattr(getattr(client.session, 'cluster', None), 'video', None))
             if self.gesture_frames and time.monotonic() >= self.gesture_due:
                 f = self.gesture_frames.pop(0)
                 if not self.invoke(lambda: client.send_touch_frame(f),quiet=True): self.gesture_frames.clear()
@@ -1564,7 +1713,7 @@ class HeadUnitWindow(QMainWindow):
         if now - self.metrics_time < .5:
             return
         self.metrics_time = now
-        if self.tabs.currentIndex() == self.hud_tab_index:
+        if self.tabs.currentIndex() == self.hud_tab_index or self.cluster.hud.isVisible():
             self.refresh_cluster()
         self.update_keyboard_status()
         if self.pending_audio is None and (client or self.audio_status.isVisible()):
@@ -1591,11 +1740,16 @@ class HeadUnitWindow(QMainWindow):
                     index = combo.findData(saved[field])
                     if index >= 0:
                         combo.setCurrentIndex(index)
-            if PROFILES[self.family.currentData()].local_mode == self.transport.currentData():
+            if 'aa_cluster' in saved:
+                self.cluster_video.set_mode(saved['aa_cluster'])
+            if (PROFILES[self.family.currentData()].local_mode == self.transport.currentData()
+                    or self.transport.currentData() == 'iphone'):
                 self.select_interface(saved.get('local_address'))
             for field in (*settings.NUMBERS, 'volume'):
                 if field in saved:
                     getattr(self, field).setValue(saved[field])
+            if self.transport.currentData() == 'iphone' and 'listen_port' in saved:
+                self.endpoint_ports[('carplay', 'listen')] = self.listen_port.value()
             for field in settings.TEXT:
                 if field in saved:
                     getattr(self, field).setText(saved[field])
@@ -1633,6 +1787,7 @@ class HeadUnitWindow(QMainWindow):
 
         for key in ('family', 'local_interface', 'protocol_profile', *settings.CHOICES):
             getattr(self, key).currentIndexChanged.connect(changed)
+        self.cluster_video.resolution_changed.connect(changed)
         for key in settings.NUMBERS:
             getattr(self, key).valueChanged.connect(changed)
         for key in settings.TEXT:
@@ -1644,6 +1799,8 @@ class HeadUnitWindow(QMainWindow):
         self.usb_devices.currentIndexChanged.connect(lambda _: self.video.update())
 
     def save_unit(self):
+        if not self.valid_cluster_mode():
+            return
         name, ok = QInputDialog.getText(self, 'Сохранить ГУ', 'Название профиля',
                                         text=self.unit_list.currentData() or self.unit_name.text())
         name = name.strip()
@@ -1665,12 +1822,16 @@ class HeadUnitWindow(QMainWindow):
 
     def unit_settings(self):
         saved = dict(family=self.family.currentData(), profile=self.protocol_profile.currentData(),
+                     aa_cluster=self.cluster_video.last_valid_mode,
                      local_address=self.local_interface.currentData() or self.requested_address, wifi_host=self.wifi_host.currentText().strip(),
                      settings_version=settings.VERSION)
         for key in settings.CHOICES:
             saved[key] = getattr(self, key).currentData()
         for key in settings.NUMBERS:
             saved[key] = getattr(self, key).value()
+        if saved['transport'] == 'iphone':
+            # The hidden port control may still belong to Android Auto or ICCOA.
+            saved['listen_port'] = self.endpoint_ports.get(('carplay', 'listen'), PROFILES['carplay'].listen_port)
         for key in settings.TEXT:
             saved[key] = getattr(self, key).text()
         for key in settings.SWITCHES:
@@ -1693,6 +1854,10 @@ class HeadUnitWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.closing = True
+        self.iphone_page.timer.stop()
+        if self.iphone_page.stream:
+            self.iphone_page.stop()
+        self.usb_scan_timer.stop()
         if self.usb_connect_cancel is not None:
             self.usb_connect_cancel.set()
         if self.busy or self.client:
@@ -1726,10 +1891,15 @@ def main(argv=None):
     parser.add_argument('--demo',action='store_true')
     parser.add_argument('--demo-tone', action='store_true', help='Send quiet 440 Hz audio from the demo phone')
     parser.add_argument('--usb',metavar='PHYSICAL_KEY',help='connect only this explicitly selected USB port')
+    parser.add_argument('--iphone-usb', action='store_true', help='Display the Apple CarPlay window inside HSD on macOS')
     parser.add_argument('--wifi',metavar='PHONE_IP',help='connect native CarLife over six Wi-Fi TCP channels')
     parser.add_argument('--aoa-start',action='store_true',help='compatibility option; AOA is always enabled for the selected --usb device')
     parser.add_argument('--protocol', choices=FAMILIES, help='Projection protocol family')
+    parser.add_argument('--aa-cluster', metavar='WIDTHxHEIGHT|off',
+                        help='Android Auto instrument display in pixels, e.g. 1024x600')
     parser.add_argument('--listen', metavar='LOCAL_IPV4', help='Listen on this local IPv4 interface')
+    parser.add_argument('--listen-port', type=int, help='TCP port for --listen with AA, ICCOA or CarPlay')
+    parser.add_argument('--peer-ip', metavar='IPV4', help='Allowed CarPlay AirPlay sender for --listen')
     parser.add_argument('--profile',choices=(DESKTOP_PROFILE, *VERSIONS), help='CarLife HU protocol profile')
     parser.add_argument('--width',type=int)
     parser.add_argument('--height',type=int)
@@ -1738,10 +1908,25 @@ def main(argv=None):
     arguments = parser.parse_args(argv)
     if arguments.demo_tone and not arguments.demo:
         parser.error('--demo-tone requires --demo')
-    if sum(bool(value) for value in (arguments.demo, arguments.usb, arguments.wifi, arguments.listen)) > 1:
-        parser.error('--demo, --usb and --wifi are mutually exclusive')
+    if sum(bool(value) for value in (arguments.demo, arguments.usb, arguments.wifi, arguments.listen, arguments.iphone_usb)) > 1:
+        parser.error('--demo, --usb, --wifi, --listen and --iphone-usb are mutually exclusive')
+    if arguments.iphone_usb:
+        if arguments.protocol not in (None, 'carplay') or 'iphone' not in MODES['carplay']:
+            parser.error('--iphone-usb requires CarPlay on macOS')
+        arguments.protocol = 'carplay'
+    if arguments.protocol == 'carplay' and arguments.usb:
+        parser.error('CarPlay on macOS uses --iphone-usb. --usb selects an Android AOA port.')
+    if arguments.peer_ip and (arguments.protocol != 'carplay' or not arguments.listen):
+        parser.error('--peer-ip requires --protocol carplay --listen LOCAL_IPV4')
     if arguments.aoa_start and not arguments.usb:
         parser.error('--aoa-start requires an explicit --usb port')
+    if arguments.aa_cluster is not None:
+        if arguments.protocol != 'aa':
+            parser.error('--aa-cluster requires --protocol aa')
+        try:
+            aa_cluster_layout(arguments.aa_cluster)
+        except ValueError as exc:
+            parser.error(str(exc))
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName('HSD HeadUnit Emulator')
     app.setOrganizationName('CarLife Lab')
@@ -1752,12 +1937,20 @@ def main(argv=None):
     elif arguments.demo or arguments.wifi or arguments.profile or arguments.usb:
         window.family.setCurrentIndex(window.family.findData('carlife'))
     profile = PROFILES[window.family.currentData()]
-    if arguments.listen and (not profile.local_mode or profile.needs_peer):
+    if arguments.listen and profile.needs_peer and not arguments.peer_ip:
+        parser.error('CarPlay --listen requires --peer-ip IPV4')
+    if arguments.listen and not profile.local_mode:
         parser.error('--listen needs a receiver with a local network interface')
+    if arguments.listen_port is not None and (not arguments.listen or profile.local_mode != 'listen'
+                                              or not 1 <= arguments.listen_port <= 65535):
+        parser.error('--listen-port requires --listen with a TCP receiver and a port from 1 to 65535')
     if arguments.profile and window.family.currentData() != 'carlife':
         parser.error('--profile selects a CarLife version')
     if arguments.profile:
         window.protocol_profile.setCurrentIndex(window.protocol_profile.findData(arguments.profile))
+    if arguments.aa_cluster:
+        window.cluster_video.set_mode(arguments.aa_cluster)
+        window.tabs.setCurrentIndex(window.hud_tab_index)
     for name in ('width','height','fps'):
         value = getattr(arguments,name)
         if value is not None:
@@ -1766,8 +1959,10 @@ def main(argv=None):
                 parser.error(f'--{name} outside {widget.minimum()}..{widget.maximum()}')
             widget.setValue(value)
     window.show()
-    if arguments.demo or arguments.usb or arguments.wifi or arguments.listen:
-        kind = 'demo' if arguments.demo else 'wifi' if arguments.wifi else 'usb'
+    if arguments.demo or arguments.usb or arguments.wifi or arguments.listen or arguments.iphone_usb:
+        kind = 'demo' if arguments.demo else 'wifi' if arguments.wifi else 'iphone' if arguments.iphone_usb else 'usb'
+        if arguments.peer_ip:
+            window.peer_ip.setText(arguments.peer_ip)
         if arguments.listen:
             kind = profile.local_mode
             pos = window.local_interface.findData(arguments.listen)
@@ -1777,6 +1972,8 @@ def main(argv=None):
         if window.transport.findData(kind) < 0 or arguments.wifi and window.family.currentData() != 'carlife':
             parser.error('This transport is unavailable for the selected protocol')
         window.transport.setCurrentIndex(window.transport.findData(kind))
+        if arguments.listen_port is not None:
+            window.listen_port.setValue(arguments.listen_port)
         if arguments.wifi:
             window.wifi_host.setEditText(arguments.wifi)
         def connect_when_ready():
@@ -1806,6 +2003,8 @@ def main(argv=None):
     if arguments.smoke_test is not None:
         report = window.report()
         (arguments.data_dir/'smoke-report.json').write_text(json.dumps(report,indent=2,ensure_ascii=False)+'\n', encoding='utf-8')
+        if arguments.iphone_usb and (not report.get('window_frames') or report.get('error')):
+            return 1
         if (arguments.demo or arguments.usb or arguments.wifi or arguments.listen) and (report.get('decoded_frames',0)==0 or report.get('error') or report.get('demo_error') or report.get('desktop_cleanup_errors')):
             return 1
     return result
